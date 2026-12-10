@@ -180,6 +180,16 @@
       <span class="dim small">A floor on how fast the agent may act, in every mode. 0 turns it off.</span>
     </label>
 
+    <label class="field">
+      <span>Saves</span>
+      <select id="savesSel">
+        <option value="earned">Earned — one token, more for scoring and new rooms (default)</option>
+        <option value="unlimited">Unlimited — save whenever it likes</option>
+        <option value="off">Off — it plays for real, and a save is refused</option>
+      </select>
+      <span class="dim small">The terminal app has the same three settings as <code>--saves</code>.</span>
+    </label>
+
     <h2 class="sheet-sep">In the browser</h2>
     <label class="check">
       <input id="wasmToggle" type="checkbox">

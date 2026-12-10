@@ -101,6 +101,7 @@ function syncSettingsForm() {
   $('tempInput').value = settings.temperature;
   $('maxMovesInput').value = settings.maxMoves;
   $('cooldownInput').value = settings.cooldown;
+  $('savesSel').value = settings.saves || 'earned';
   $('noThinkingToggle').checked = settings.noThinking !== false;
   $('settingsMsg').textContent = p?.keyUrl ? `Get a key: ${p.keyUrl}` : (p?.hint || '');
   $('settingsMsg').className = 'msg';
@@ -252,13 +253,16 @@ function saveSettingsFromForm() {
     temperature: Math.max(0, Math.min(2, Number($('tempInput').value) || 0)),
     maxMoves: Math.max(1, Math.min(5000, Number($('maxMovesInput').value) || 200)),
     cooldown: Math.max(0, Math.min(120, Number($('cooldownInput').value) || 0)),
+    saves: $('savesSel').value,
   };
   store.set('settings', settings);
   $('modelName').textContent = currentModelLabel();
   $('modelBtn').classList.toggle('unset', !settings.model);
 
   if (agent) {
-    agent.settings = { ...settings, apiKey: keys[settings.provider] || '' };
+    agent.settings = { ...settings, apiKey: keys[provider] || '' };
+    // A change of save policy applies to the run in progress, not just the next one.
+    if (['earned', 'unlimited', 'off'].includes(settings.saves)) agent.savesMode = settings.saves;
   }
   return providerReady();
 }
@@ -491,15 +495,18 @@ function renderState(s) {
  * anything; the buttons are the same actions the agent has, with the same token rule.
  */
 function renderSlots(s) {
+  const mode = s.savesMode || 'earned';
   const tokens = s.saves ? s.saves.tokens : 1;
-  $('saveTokens').textContent = `· ${tokens} token${tokens === 1 ? '' : 's'}`;
+  $('saveTokens').textContent = mode === 'earned'
+    ? `· ${tokens} token${tokens === 1 ? '' : 's'}`
+    : `· ${mode}`;
   const host = $('slots');
   host.innerHTML = '';
   for (const entry of s.slots || []) {
     const label = entry.slot.toUpperCase();
     const meta = entry.meta || {};
     const where = entry.filled
-      ? `${escapeHtml(meta.room || 'unknown room')} · move ${meta.moves ?? '?'}`
+      ? `${escapeHtml(meta.room || 'unknown room')}${meta.moves ? ` · move ${meta.moves}` : ''}`
       : 'empty';
 
     const row = document.createElement('div');
@@ -508,7 +515,8 @@ function renderSlots(s) {
     const saveBtn = document.createElement('button');
     saveBtn.className = 'mini';
     saveBtn.textContent = 'save';
-    saveBtn.disabled = tokens <= 0;
+    saveBtn.disabled = mode === 'off' || (mode === 'earned' && tokens <= 0);
+    saveBtn.title = mode === 'off' ? 'Saving is off for this game' : '';
     saveBtn.addEventListener('click', () => {
       if (agent) agent.saveSlot(entry.slot).catch((e) => toast(e.message, 'err'));
     });
