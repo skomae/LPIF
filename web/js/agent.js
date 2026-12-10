@@ -10,9 +10,11 @@ export const DEFAULT_GOAL =
 
 export const MODES = ['auto', 'step', 'manual', 'pause'];
 
-// Meta-commands the player should use the UI for. SAVE/RESTORE/UNDO are allowed:
-// this build routes them to browser storage, so the game handles them itself.
-const BLOCKED = new Set(['quit', 'q', 'script', 'unscript', 'transcript', 'noscript']);
+// Meta-commands the player should use the UI for. SAVE/RESTORE/UNDO are handled by the app
+// (slots, and a token for a save), so the verb must not reach the game either — typing it
+// would otherwise save for free, bypassing the token rule the agent has to obey.
+const BLOCKED = new Set(['quit', 'q', 'script', 'unscript', 'transcript', 'noscript',
+  'save', 'restore', 'undo']);
 
 /**
  * Small in-browser models (135M–700M) drown in the full prompt's JSON schema and
@@ -36,8 +38,9 @@ goal; their messages are marked "Player says". Treat them as helpful suggestions
 ${goal || DEFAULT_GOAL}
 
 # What you get each turn
-The game's latest output, then a STATE block that the watcher also sees: room, score, moves, the
-rooms you have mapped, your notes, and your subgoal. Facts in STATE come from the game itself.
+The game's latest output, then a STATE block that the watcher also sees: room, score, moves, your
+save tokens and slots, the rooms you have mapped, your notes, and your subgoal. Facts in STATE come
+from the game itself.
 
 # How to play well
 - Use short, standard commands: n/s/e/w/ne/nw/se/sw/u/d, in/out, look, examine X, take X, drop X,
@@ -50,7 +53,11 @@ rooms you have mapped, your notes, and your subgoal. Facts in STATE come from th
   seen but left behind, dangers. Update them when you learn something; they are your long-term
   memory, because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
-- The game's own SAVE, RESTORE and UNDO work here.
+- Saves are earned, not free. You hold save tokens — one at birth, three at most. Scoring a point
+  earns one, and so does every five rooms you map. A save spends one; a restore costs nothing.
+- To save: {"action": "save", "slot": "a"} and nothing else. Slots are a, b and c. To go back:
+  {"action": "restore", "slot": "a"}. Use them when the game turns dangerous: a slot remembers the
+  room, score and move it was taken at, and everything after it is undone.
 
 # How to answer
 Reply with ONE JSON object and nothing else:
@@ -123,6 +130,13 @@ export function parseAction(reply) {
   }
 
   if (obj && typeof obj === 'object') {
+    // Save and restore are actions, not commands: the app handles them, the game never sees
+    // the verb. Anything else falls through to the command path.
+    const verb = String(obj.action ?? obj.do ?? '').toLowerCase().trim();
+    if (verb === 'save' || verb === 'restore') {
+      const slot = String(obj.slot ?? 'a').toLowerCase().replace(/[^abc]/g, '').slice(0, 1) || 'a';
+      return { kind: verb, slot, why: String(obj.why ?? obj.reason ?? '').trim() };
+    }
     const command = String(obj.command ?? obj.cmd ?? obj.action ?? '').trim();
     if (!command) return { error: 'no command in reply', notes: obj.notes, subgoal: obj.subgoal };
     return {
@@ -191,6 +205,10 @@ export class Agent {
     this.agentMoves = 0;
     this.playerMoves = 0;
     this.deaths = 0;
+
+    // Earned saves, same rules as the terminal app: one token to start, three at most, a
+    // token for every point scored and for every five new rooms. Restoring is free.
+    this.saves = { tokens: 1, max: 3, made: 0, restores: 0, roomsAwarded: 0 };
 
     this.history = [];
     this.pendingText = [];
@@ -273,14 +291,19 @@ export class Agent {
       goal: this.goal, notes: this.notes, subgoal: this.subgoal,
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
+      saves: { ...this.saves }, slots: this.game.slotList(),
     };
   }
 
   stateText() {
     const map = this.rooms.length ? this.rooms.join(', ') : '(nothing mapped yet)';
+    const slots = this.game.slotList()
+      .map((s) => `${s.slot.toUpperCase()}: ${s.filled ? `${s.meta?.room || '?'} (move ${s.meta?.moves ?? '?'})` : 'empty'}`)
+      .join(', ');
     return [
       `ROOM: ${this.room || 'unknown'}`,
       `SCORE: ${this.score ?? '?'}${this.maxScore ? ` / ${this.maxScore}` : ''}   MOVES: ${this.moves}`,
+      `SAVES: ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} · ${slots}`,
       `MAP: ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
       `NOTES: ${this.notes || '(empty)'}`,
@@ -367,6 +390,14 @@ export class Agent {
     if (action.subgoal !== null && action.subgoal !== undefined) this.subgoal = action.subgoal;
     this.h.onState?.(this.stateView());
 
+    // Save and restore are app actions: they cost a turn of reasoning but no game move.
+    if (action.kind === 'save' || action.kind === 'restore') {
+      this.h.onAction?.({ command: `${action.kind.toUpperCase()} ${action.slot.toUpperCase()}`, why: action.why, turn: this.turns });
+      if (action.kind === 'save') await this.saveSlot(action.slot);
+      else await this.restoreSlot(action.slot);
+      return;
+    }
+
     this.h.onAction?.({ command: action.command, why: action.why, turn: this.turns });
 
     let command = action.command;
@@ -446,7 +477,12 @@ export class Agent {
     if (!cmd) return;
     const word = cmd.toLowerCase().split(/\s+/)[0];
     if (BLOCKED.has(word)) {
-      this.pendingText.push(`> ${cmd}\n[Your command was not sent] '${word}' is handled by the app, not the game.`);
+      const hint = word === 'save'
+        ? 'Saving is an action: reply {"action":"save","slot":"a"} and it spends one token.'
+        : word === 'restore'
+          ? 'Restoring is an action: reply {"action":"restore","slot":"a"}. It is free.'
+          : `'${word}' is handled by the app, not the game.`;
+      this.pendingText.push(`> ${cmd}\n[Your command was not sent] ${hint}`);
       this.h.onInfo?.({ level: 'warn', text: `Blocked meta-command: ${cmd}` });
       return;
     }
@@ -470,6 +506,26 @@ export class Agent {
   async playerCommand(command) {
     const cmd = String(command || '').trim();
     if (!cmd) return;
+
+    // "save a" / "restore a" are the player's equivalents of the agent's actions, and obey
+    // the same token rule; the bare verb is ambiguous and used to slip straight past.
+    const slotCmd = cmd.match(/^(save|restore)\s+([abc])\b/i);
+    if (slotCmd) {
+      this.playerMoves++;
+      this.h.onEcho?.(cmd, 'player');
+      if (slotCmd[1].toLowerCase() === 'save') await this.saveSlot(slotCmd[2].toLowerCase());
+      else await this.restoreSlot(slotCmd[2].toLowerCase());
+      return;
+    }
+    const word = cmd.toLowerCase().split(/\s+/)[0];
+    if (BLOCKED.has(word)) {
+      const hint = (word === 'save' || word === 'restore')
+        ? `Name a slot: "save a", "restore b" (slots a, b, c), or use the buttons in the State panel.`
+        : `'${word}' is handled by the app, not the game.`;
+      this.h.onInfo?.({ level: 'warn', text: hint });
+      return;
+    }
+
     this.playerMoves++;
     this.h.onEcho?.(cmd, 'player');
     let text;
@@ -495,7 +551,18 @@ export class Agent {
     const newRoom = this.rooms.length > before;
     if (scoreDelta > 0 || newRoom) this.lastProgressMove = this.agentMoves;
     if (scoreDelta > 0) {
-      this.h.onInfo?.({ level: 'good', text: `Score +${scoreDelta} → ${this.score}` });
+      // A point buys a save token, same as the terminal app.
+      const had = this.saves.tokens;
+      this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
+      this.h.onInfo?.({ level: 'good', text: `Score +${scoreDelta} → ${this.score}${this.saves.tokens > had ? ' · save token earned' : ''}` });
+    }
+    // Every five rooms mapped earns one too.
+    const earned = Math.floor(this.rooms.length / 5);
+    while (this.saves.roomsAwarded < earned) {
+      this.saves.roomsAwarded += 1;
+      const had = this.saves.tokens;
+      this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
+      if (this.saves.tokens > had) this.h.onInfo?.({ level: 'good', text: `Five rooms mapped · save token earned` });
     }
 
     if (by === 'agent') this.checkLoops(cmd, text);
@@ -534,6 +601,55 @@ export class Agent {
         `No new rooms or points in the last ${stall} moves. Review your notes and map, ` +
         `and try unexplored exits or unsolved puzzles.`);
     }
+  }
+
+  /** Save into one of the three slots; costs a token. */
+  async saveSlot(slot) {
+    const label = slot.toUpperCase();
+    if (this.saves.tokens <= 0) {
+      this.pendingText.push(`You have no save tokens left. Scoring a point or finding five new rooms earns one; there is no other way to save.`);
+      this.h.onInfo?.({ level: 'warn', text: `No save tokens — slot ${label} not written.` });
+      return;
+    }
+    const text = await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score });
+    this.saves.tokens -= 1;
+    this.saves.made += 1;
+    const meta = this.game.slotInfo(slot);
+    this.h.onInfo?.({
+      level: 'good',
+      text: `Saved to ${label}${meta?.room ? ` — ${meta.room}` : ''}. ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} left.`,
+    });
+    this.pendingText.push(`[You saved to slot ${label}${meta?.room ? ` in ${meta.room}` : ''}. ${this.saves.tokens} save token(s) left.]`);
+    this.h.onState?.(this.stateView());
+  }
+
+  /** Come back to a slot. Free, and the state we remembered is replaced by the slot's. */
+  async restoreSlot(slot) {
+    const label = slot.toUpperCase();
+    const info = this.game.slotList().find((s) => s.slot === slot);
+    if (!info || !info.filled) {
+      this.pendingText.push(`Slot ${label} is empty. Save into it first.`);
+      this.h.onInfo?.({ level: 'warn', text: `Slot ${label} is empty.` });
+      return;
+    }
+    await this.game.restoreSlot(slot);
+    this.saves.restores += 1;
+
+    // The world moved backwards; everything we inferred afterwards is now wrong. The slot
+    // carries what the room and score were, which is the web equivalent of the terminal's
+    // state snapshot.
+    const meta = info.meta || {};
+    if (meta.room) this.setRoom(meta.room);
+    if (Number.isFinite(meta.score)) this.score = meta.score;
+    if (Number.isFinite(meta.moves)) this.moves = meta.moves;
+    this.warnings.push(`You restored slot ${label}. Everything after that save did not happen; ` +
+      `your notes and map may describe things you have not done yet.`);
+    this.h.onInfo?.({
+      level: 'good',
+      text: `Restored ${label}${meta.room ? ` — back in ${meta.room}` : ''}.`,
+    });
+    this.pendingText.push(`[You restored slot ${label}${meta.room ? ` (${meta.room})` : ''}. Restoring is free; ${this.saves.tokens} save token(s) still held.]`);
+    this.h.onState?.(this.stateView());
   }
 
   /** Cool-down: the slowest part of the promise that the agent won't run away. */

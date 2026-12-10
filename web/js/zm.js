@@ -8,6 +8,11 @@ import { ZMachine } from '../vendor/zmachine/zmachine.esm.min.js';
 
 const SAVE_PREFIX = 'lpif.save.';
 
+/** Three slots, as in the terminal app. A slot is a memory image plus what it looked like. */
+export const SAVE_SLOTS = ['a', 'b', 'c'];
+
+const saveKey = (gameId, slot) => `${SAVE_PREFIX}${gameId}.${slot}`;
+
 function b64FromBytes(bytes) {
   let s = '';
   const chunk = 0x8000;
@@ -106,14 +111,26 @@ class BrowserIO {
   restart() { this.s.onRestart?.(); }
 
   async save(bytes) {
+    const slot = this.s._slot || 'a';
     try {
-      localStorage.setItem(SAVE_PREFIX + this.s.gameId, b64FromBytes(bytes));
+      localStorage.setItem(saveKey(this.s.gameId, slot), b64FromBytes(bytes));
+      // What the slot looked like, so the list can say more than "A". The game's status line
+      // is authoritative when there is one; V5+ has none, so the agent's tracked state fills in.
+      const st = this.status || {};
+      const ctx = this.s._saveContext || {};
+      localStorage.setItem(`${saveKey(this.s.gameId, slot)}.meta`, JSON.stringify({
+        at: Date.now(),
+        room: st.location || ctx.room || null,
+        moves: Number.isFinite(st.turns) ? st.turns : (Number.isFinite(ctx.moves) ? ctx.moves : null),
+        score: Number.isFinite(st.score) ? st.score : (Number.isFinite(ctx.score) ? ctx.score : null),
+        bytes: bytes.length,
+      }));
       return true;
     } catch { return false; }
   }
 
   async restore() {
-    const raw = localStorage.getItem(SAVE_PREFIX + this.s.gameId);
+    const raw = localStorage.getItem(saveKey(this.s.gameId, this.s._slot || 'a'));
     return raw ? bytesFromB64(raw) : null;
   }
 }
@@ -212,7 +229,44 @@ export class Game {
     return this.load(this.bytes, { id: this.gameId, name: this.gameName });
   }
 
+  // ---------------------------------------------------------------- saves
+  //
+  // The Z-machine's own SAVE and RESTORE opcodes are the only route to a memory image, so
+  // these send the verb and let BrowserIO answer. No filename prompt: the VM calls save()
+  // with its own bytes and reads them back from the slot when told to restore.
+
+  async saveToSlot(slot, context = {}) {
+    this._slot = slot;
+    this._saveContext = context;
+    try { return await this.send('save'); } finally { this._slot = null; this._saveContext = null; }
+  }
+
+  async restoreSlot(slot) {
+    this._slot = slot;
+    try { return await this.send('restore'); } finally { this._slot = null; }
+  }
+
+  slotInfo(slot) {
+    try {
+      const raw = localStorage.getItem(`${saveKey(this.gameId, slot)}.meta`);
+      return raw ? JSON.parse(raw) : null;
+    } catch { return null; }
+  }
+
+  slotList() {
+    return SAVE_SLOTS.map((slot) => ({
+      slot,
+      meta: this.slotInfo(slot),
+      filled: !!localStorage.getItem(saveKey(this.gameId, slot)),
+    }));
+  }
+
+  clearSlot(slot) {
+    localStorage.removeItem(saveKey(this.gameId, slot));
+    localStorage.removeItem(`${saveKey(this.gameId, slot)}.meta`);
+  }
+
   get canRestore() {
-    return !!localStorage.getItem(SAVE_PREFIX + this.gameId);
+    return this.slotList().some((s) => s.filled);
   }
 }
