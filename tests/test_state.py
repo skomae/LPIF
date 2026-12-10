@@ -1,0 +1,65 @@
+"""What a save slot has to carry, and who is allowed to count a restore."""
+
+from ifagent.saves import SaveBank
+from ifagent.state import GameState
+
+
+def state_with_game(inventory: list[str], score: int = 10, moves: int = 7) -> GameState:
+    s = GameState(game="testgame")
+    s.room, s.score, s.moves = "Tool Shed", score, moves
+    s.inventory, s.inventory_from_game = list(inventory), True
+    s.notes, s.subgoal = "key fits the door", "unlock it"
+    return s
+
+
+def test_snapshot_carries_inventory_not_just_score_and_moves():
+    s = state_with_game(["brass key"])
+    snap = s.snapshot()
+    assert snap["inventory"] == ["brass key"]
+    assert snap["score"] == 10 and snap["moves"] == 7
+
+
+def test_restore_from_undoes_what_happened_after_the_save():
+    s = state_with_game(["brass key"])
+    snap = s.snapshot()
+
+    # after the save: dropped the key, died, scored a point
+    s.inventory = []
+    s.deaths += 1
+    s.score = 11
+    s.moves = 19
+    s.won, s.game_over = True, True
+
+    s.restore_from(snap)
+    assert s.inventory == ["brass key"]
+    assert (s.score, s.moves) == (10, 7)
+    assert s.deaths == 1          # deaths are lifetime, a restore does not un-die you
+    assert not s.won and not s.game_over
+
+
+def test_old_saves_without_inventory_do_not_resurrect_a_stale_list():
+    s = state_with_game(["brass key"])
+    s.restore_from({"score": 1, "moves": 2})       # shape from before this change
+    assert s.inventory == [] and s.inventory_from_game is False
+
+
+def test_inventory_read_from_the_game_beats_the_parsed_list():
+    s = state_with_game([])
+    s.inventory, s.inventory_from_game = ["stale"], False
+    s.forget_inventory()
+    assert s.inventory == [] and s.render().count("INVENTORY: (unknown") == 1
+
+
+def test_render_reports_restores_next_to_score_and_moves():
+    s = state_with_game(["brass key"])
+    s.restores = 3
+    line = s.render().splitlines()[3]
+    assert "SCORE: 10" in line and "MOVES: 7" in line and "RESTORES: 3" in line
+
+
+def test_looking_a_slot_up_is_not_a_restore():
+    bank = SaveBank(mode="unlimited")
+    bank.save("a", snapshot=("snap", {}), room="Tool Shed", score=1, moves=2)
+    bank.get("a")
+    bank.get("a")
+    assert bank.restores_made == 0

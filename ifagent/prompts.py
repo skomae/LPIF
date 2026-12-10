@@ -14,7 +14,7 @@ new goal; their messages are marked "Player says". Treat them as helpful suggest
 
 # What you get each turn
 The game's latest output, then a STATE block that the watcher also sees: room, score, moves,
-inventory, the rooms you have mapped (exits you have actually walked), your notes, your subgoal,
+restores, inventory, the rooms you have mapped (exits you have actually walked), your notes, your subgoal,
 and your save options. Facts in STATE come from the game itself where possible.
 
 # How to play well
