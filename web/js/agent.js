@@ -3,6 +3,7 @@
 // session.py so behaviour matches the terminal app.
 
 import { chat, providerConfig } from './providers.js';
+import { wasmModel } from './wasm.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -12,6 +13,19 @@ export const MODES = ['auto', 'step', 'manual', 'pause'];
 // Meta-commands the player should use the UI for. SAVE/RESTORE/UNDO are allowed:
 // this build routes them to browser storage, so the game handles them itself.
 const BLOCKED = new Set(['quit', 'q', 'script', 'unscript', 'transcript', 'noscript']);
+
+/**
+ * Small in-browser models (135M–700M) drown in the full prompt's JSON schema and
+ * state block. This one is short enough to survive a 135M context.
+ */
+export function compactSystemPrompt({ game }) {
+  return [
+    `You are playing the text adventure "${game}".`,
+    'Answer with one JSON object and nothing else, like {"command":"TAKE LAMP"}.',
+    'Use only simple commands: LOOK, INVENTORY, NORTH, SOUTH, EAST, WEST, UP, DOWN, '
+      + 'TAKE <thing>, OPEN <thing>, WAIT.',
+  ].join('\n');
+}
 
 export function systemPrompt({ game, goal }) {
   return `You are playing a classic interactive fiction (text adventure) game called "${game}". You type
@@ -86,6 +100,16 @@ export function parseAction(reply) {
   const cleaned = line.replace(/^[>*\-\s]+/, '').replace(/^["'`]|["'`]$/g, '').trim();
   if (cleaned && cleaned.length <= 80 && /^[a-z0-9]/.test(cleaned.toLowerCase())) {
     return { command: cleaned, why: '', notes: null, subgoal: null, fallback: true };
+  }
+  // Last resort: dig a command out of prose. A small model rambles, but if it says
+  // "I take out my knife" anywhere, "take out" is still a legal move.
+  const VERBS = 'look|examine|take|grab|get|drop|put|open|close|read|eat|drink|inventory|wait'
+    + '|north|south|east|west|up|down|enter|exit|push|pull|climb|unlock|lock|listen|smell'
+    + '|search|give|ask|say|jump|throw|wear|remove';
+  const salvage = text.match(new RegExp(`\\b(${VERBS})\\b(?:\\s+(?:the|a|an|my|out)\\s+([a-z][a-z'-]{1,16}))?`, 'i'));
+  if (salvage) {
+    const cmd = `${salvage[1]}${salvage[2] ? ' ' + salvage[2] : ''}`.toLowerCase();
+    return { command: cmd, why: '', notes: null, subgoal: null, fallback: true, salvaged: true };
   }
   return { error: 'could not parse a command' };
 }
@@ -229,7 +253,9 @@ export class Agent {
     if (this.running) return;
     this.running = true;
     this.finished = false;
-    this.system = systemPrompt({ game: this.gameName, goal: this.goal });
+    this.system = this.settings?.provider === 'wasm'
+      ? compactSystemPrompt({ game: this.gameName })
+      : systemPrompt({ game: this.gameName, goal: this.goal });
 
     try {
       while (this.running) {
@@ -288,7 +314,10 @@ export class Agent {
       this.h.onInfo?.({ level: 'error', text: `Could not use that reply: ${action.error}` });
       this.pendingText.push(`(Your previous turn could not be used: ${action.error}. Please continue.)`);
       if (this.consecutiveFailures >= 3) {
-        this.finishReason = `error: ${action.error}`;
+        const small = this.settings?.provider === 'wasm';
+        this.finishReason = small
+          ? `error: ${wasmModel(this.settings?.model).label} could not produce a usable command three times — it is too small for this. Try SmolLM2 360M or LFM2 350M.`
+          : `error: ${action.error}`;
         this.stop(this.finishReason);
       }
       return;
