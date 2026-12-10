@@ -70,6 +70,28 @@ a scripted reply, echoing the prompt it received. Point the app at it with the *
 provider (`http://127.0.0.1:8392/v1`, any key, model `mock-1`) and the whole loop — parser,
 interpreter, cooldown, UI — runs with no spend.
 
+## "Load failed" with a local model server
+
+The site is served over **HTTPS**. A browser will not let an HTTPS page call a plain-HTTP
+endpoint: the request is blocked as *mixed content* before it is sent, and WebKit reports it
+as the useless string "Load failed" — the server never sees the request, so its logs prove
+nothing. Check it with `curl` and be misled, because curl has no such rule.
+
+The app now says this outright instead of passing the browser message through, and it also
+repairs what is typed (`Http://host:8000` becomes `http://host:8000/v1`).
+
+Two ways out:
+
+- **Terminate TLS in front of the model server.** On a Tailscale host,
+  `tailscale serve --bg 8000` gives `https://<host>.<tailnet>.ts.net/` with a real
+  certificate and no public exposure — the right answer for a laptop or Mac that runs oMLX.
+- **Open this app over HTTP** instead. Works, but no service worker, so no offline mode and
+  no install; only worth it for a quick test.
+
+`localhost` is exempt from the mixed-content rule, which is why the mock harness keeps
+working while a tailnet IP does not.
+
+
 ## Licences
 
 The interpreter is MIT. The bundled stories are freeware from the IF Archive and remain the

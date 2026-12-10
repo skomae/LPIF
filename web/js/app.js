@@ -1,6 +1,6 @@
 import { Game } from './zm.js';
 import { Agent, DEFAULT_GOAL } from './agent.js';
-import { PROVIDERS, providerConfig, listModels } from './providers.js';
+import { PROVIDERS, providerConfig, listModels, normalizeBase, blockedReason } from './providers.js';
 import { GAMES, gameById, fetchGameBytes, looksLikeStory } from './games.js';
 
 const $ = (id) => document.getElementById(id);
@@ -363,6 +363,23 @@ function boot() {
     syncSettingsForm();
   });
 
+  // Clean up the address as soon as it is typed, and raise a mixed-content clash
+  // before the first request: the browser's own message ("Load failed") names nothing.
+  $('baseUrlInput').addEventListener('change', () => {
+    const kind = (PROVIDERS[$('providerSel').value] || {}).kind;
+    const cleaned = normalizeBase($('baseUrlInput').value, kind);
+    $('baseUrlInput').value = cleaned;
+    const msg = $('settingsMsg');
+    const blocked = blockedReason(cleaned);
+    if (blocked) {
+      msg.textContent = blocked;
+      msg.className = 'msg err';
+    } else if (msg.classList.contains('err')) {
+      msg.textContent = '';
+      msg.className = 'msg';
+    }
+  });
+
   $('listModelsBtn').addEventListener('click', async () => {
     const msg = $('settingsMsg');
     msg.className = 'msg';
@@ -374,6 +391,9 @@ function boot() {
         baseUrl: $('baseUrlInput').value.trim(),
         model: '',
       });
+      const blocked = blockedReason(normalizeBase($('baseUrlInput').value.trim(),
+        (PROVIDERS[$('providerSel').value] || {}).kind));
+      if (blocked) throw new Error(blocked);
       const models = await listModels(p);
       const dl = $('modelList');
       dl.innerHTML = '';
