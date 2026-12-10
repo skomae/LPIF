@@ -1,0 +1,235 @@
+// Provider-neutral chat layer. Every call goes straight from the browser to the
+// provider the player configured; nothing is proxied, nothing is logged anywhere
+// but this page.
+
+export const PROVIDERS = {
+  openai: {
+    label: 'OpenAI',
+    kind: 'openai',
+    base: 'https://api.openai.com/v1',
+    keyUrl: 'https://platform.openai.com/api-keys',
+    models: ['gpt-5.1', 'gpt-5.1-mini', 'gpt-4.1', 'o4-mini'],
+  },
+  anthropic: {
+    label: 'Anthropic (Claude)',
+    kind: 'anthropic',
+    base: 'https://api.anthropic.com/v1',
+    keyUrl: 'https://console.anthropic.com/settings/keys',
+    models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'],
+  },
+  google: {
+    label: 'Google Gemini',
+    kind: 'google',
+    base: 'https://generativelanguage.googleapis.com/v1beta',
+    keyUrl: 'https://aistudio.google.com/apikey',
+    models: ['gemini-3.0-pro', 'gemini-3.0-flash'],
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    kind: 'openai',
+    base: 'https://openrouter.ai/api/v1',
+    keyUrl: 'https://openrouter.ai/keys',
+    models: [],
+    extraHeaders: { 'HTTP-Referer': 'https://lpif.fr1.x0t.cc', 'X-Title': 'LPIF' },
+  },
+  groq: { label: 'Groq', kind: 'openai', base: 'https://api.groq.com/openai/v1', keyUrl: 'https://console.groq.com/keys', models: [] },
+  deepseek: { label: 'DeepSeek', kind: 'openai', base: 'https://api.deepseek.com/v1', keyUrl: 'https://platform.deepseek.com/api_keys', models: ['deepseek-chat', 'deepseek-reasoner'] },
+  mistral: { label: 'Mistral', kind: 'openai', base: 'https://api.mistral.ai/v1', keyUrl: 'https://console.mistral.ai/api-keys', models: ['mistral-large-latest'] },
+  xai: { label: 'xAI (Grok)', kind: 'openai', base: 'https://api.x.ai/v1', keyUrl: 'https://console.x.ai', models: ['grok-4', 'grok-3-mini'] },
+  together: { label: 'Together', kind: 'openai', base: 'https://api.together.xyz/v1', keyUrl: 'https://api.together.ai/settings/api-keys', models: [] },
+  ollama: {
+    label: 'Ollama / local server',
+    kind: 'openai',
+    base: 'http://localhost:11434/v1',
+    keyUrl: '',
+    models: [],
+    keyOptional: true,
+    hint: 'Run with OLLAMA_ORIGINS=* so this page may call it.',
+  },
+  custom: {
+    label: 'Custom (OpenAI-compatible)',
+    kind: 'openai',
+    base: '',
+    keyUrl: '',
+    models: [],
+    keyOptional: true,
+    needsBase: true,
+  },
+};
+
+export function providerConfig(settings) {
+  const p = PROVIDERS[settings.provider] || PROVIDERS.openai;
+  const base = (settings.baseUrl || p.base || '').replace(/\/+$/, '');
+  return { ...p, id: settings.provider, base, key: settings.apiKey || '', model: settings.model || '', temperature: settings.temperature ?? 0.7 };
+}
+
+function authHeaders(p) {
+  const h = { 'Content-Type': 'application/json' };
+  if (p.kind === 'anthropic') {
+    h['x-api-key'] = p.key;
+    h['anthropic-version'] = '2023-06-01';
+    // Anthropic allows browser calls only when this is set explicitly.
+    h['anthropic-dangerous-direct-browser-access'] = 'true';
+  } else if (p.kind !== 'google') {
+    if (p.key) h['Authorization'] = `Bearer ${p.key}`;
+  }
+  if (p.extraHeaders) Object.assign(h, p.extraHeaders);
+  return h;
+}
+
+function fail(res, body) {
+  let msg = body;
+  try {
+    const j = JSON.parse(body);
+    msg = j.error?.message || j.message || j.error || body;
+    if (typeof msg === 'object') msg = JSON.stringify(msg);
+  } catch { /* keep raw */ }
+  const e = new Error(`${res.status} ${res.statusText}: ${String(msg).slice(0, 300)}`);
+  e.status = res.status;
+  return e;
+}
+
+/** Read an SSE stream, calling onData(jsonObject) for each `data:` payload. */
+async function readSSE(res, onData) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, idx).replace(/\r$/, '');
+      buf = buf.slice(idx + 1);
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try { onData(JSON.parse(payload)); } catch { /* ignore keep-alives */ }
+    }
+  }
+}
+
+export async function listModels(p, signal) {
+  if (p.kind === 'anthropic') {
+    const res = await fetch(`${p.base}/models?limit=100`, { headers: authHeaders(p), signal });
+    if (!res.ok) throw fail(res, await res.text());
+    const j = await res.json();
+    return (j.data || []).map((m) => m.id);
+  }
+  if (p.kind === 'google') {
+    const res = await fetch(`${p.base}/models?key=${encodeURIComponent(p.key)}`, { signal });
+    if (!res.ok) throw fail(res, await res.text());
+    const j = await res.json();
+    return (j.models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => m.name.replace(/^models\//, ''));
+  }
+  const res = await fetch(`${p.base}/models`, { headers: authHeaders(p), signal });
+  if (!res.ok) throw fail(res, await res.text());
+  const j = await res.json();
+  return (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean);
+}
+
+/**
+ * One completion. Streams text through onDelta when the provider supports it.
+ * Returns { text, usage }.
+ */
+export async function chat(p, { system, messages, onDelta, signal, maxTokens = 2000 }) {
+  if (!p.model) throw new Error('No model id set — open the model settings and pick one.');
+  if (p.kind === 'anthropic') return chatAnthropic(p, { system, messages, onDelta, signal, maxTokens });
+  if (p.kind === 'google') return chatGoogle(p, { system, messages, onDelta, signal, maxTokens });
+  return chatOpenAI(p, { system, messages, onDelta, signal, maxTokens });
+}
+
+async function chatOpenAI(p, { system, messages, onDelta, signal, maxTokens }) {
+  const build = (withUsage) => ({
+    model: p.model,
+    temperature: p.temperature,
+    max_tokens: maxTokens,
+    stream: true,
+    ...(withUsage ? { stream_options: { include_usage: true } } : {}),
+    messages: [{ role: 'system', content: system }, ...messages],
+  });
+
+  const post = (body) => fetch(`${p.base}/chat/completions`, {
+    method: 'POST', headers: authHeaders(p), body: JSON.stringify(body), signal,
+  });
+
+  // stream_options is not universal; drop it and retry once if the provider objects.
+  let res = await post(build(true));
+  if (res.status === 400) {
+    const body = await res.text();
+    if (/stream_options/i.test(body)) {
+      res = await post(build(false));
+    } else {
+      throw fail({ status: 400, statusText: 'Bad Request' }, body);
+    }
+  }
+  if (!res.ok) throw fail(res, await res.text());
+
+  let text = '';
+  const usage = { in: 0, out: 0 };
+  await readSSE(res, (j) => {
+    const d = j.choices?.[0]?.delta;
+    const piece = typeof d?.content === 'string' ? d.content : '';
+    if (piece) { text += piece; onDelta?.(piece); }
+    if (j.usage) { usage.in = j.usage.prompt_tokens || usage.in; usage.out = j.usage.completion_tokens || usage.out; }
+  });
+  return { text, usage };
+}
+
+async function chatAnthropic(p, { system, messages, onDelta, signal, maxTokens }) {
+  const body = {
+    model: p.model,
+    max_tokens: maxTokens,
+    temperature: Math.min(p.temperature, 1),
+    system,
+    stream: true,
+    messages,
+  };
+  const res = await fetch(`${p.base}/messages`, {
+    method: 'POST', headers: authHeaders(p), body: JSON.stringify(body), signal,
+  });
+  if (!res.ok) throw fail(res, await res.text());
+
+  let text = '';
+  const usage = { in: 0, out: 0 };
+  await readSSE(res, (j) => {
+    if (j.type === 'content_block_delta' && j.delta?.type === 'text_delta') {
+      text += j.delta.text; onDelta?.(j.delta.text);
+    }
+    if (j.type === 'message_start' && j.message?.usage) usage.in = j.message.usage.input_tokens || 0;
+    if (j.type === 'message_delta' && j.usage) usage.out = j.usage.output_tokens || 0;
+  });
+  return { text, usage };
+}
+
+async function chatGoogle(p, { system, messages, onDelta, signal, maxTokens }) {
+  const contents = messages.map((m) => ({
+    role: m.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: m.content }],
+  }));
+  const body = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents,
+    generationConfig: { temperature: p.temperature, maxOutputTokens: maxTokens },
+  };
+  const url = `${p.base}/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`;
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  if (!res.ok) throw fail(res, await res.text());
+
+  let text = '';
+  const usage = { in: 0, out: 0 };
+  await readSSE(res, (j) => {
+    const parts = j.candidates?.[0]?.content?.parts || [];
+    for (const part of parts) {
+      if (part.text) { text += part.text; onDelta?.(part.text); }
+    }
+    if (j.usageMetadata) {
+      usage.in = j.usageMetadata.promptTokenCount || usage.in;
+      usage.out = j.usageMetadata.candidatesTokenCount || usage.out;
+    }
+  });
+  return { text, usage };
+}

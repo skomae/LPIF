@@ -58,7 +58,15 @@ Other options:
 ifagent play games/zork1.z5 --goal "Get the lamp and map the whole house" --mode step
 ifagent play games/zork1.z5 --headless --max-moves 100      # plain output, no UI
 ifagent play games/zork1.z5 --saves off --budget 2.00       # no saves; stop at $2
+ifagent play games/zork1.z5 --cooldown 3                    # never act more than once per 3s
 ```
+
+`--cooldown` is a floor on how fast the agent may act, applied in **every** mode, so it
+cannot run ahead of you; `--delay` only paces auto mode. The same setting is in the web app.
+
+There is also a browser version: **https://lpif.fr1.x0t.cc** — an installable PWA that runs
+the same games on a Z-machine interpreter in the page, with your own model key (see
+`web/README.md`). It is Z-machine only, and its game library is a separate list.
 
 ## Using the terminal UI
 
@@ -72,7 +80,7 @@ ifagent play games/zork1.z5 --saves off --budget 2.00       # no saves; stop at 
 | `:help`, `:quit` | |
 
 Modes:
-- **auto**: the AI plays on its own (`--delay` slows it down).
+- **auto**: the AI plays on its own (`--delay` slows it down, `--cooldown` sets a hard floor).
 - **step**: the AI proposes each move. Press Enter to run it, `e COMMAND` to run your edit instead, or
   `n WHY` to reject it (the AI is told why).
 - **manual**: you play and the AI watches. Switch back to auto and it carries on from there.
