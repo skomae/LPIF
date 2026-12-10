@@ -1,7 +1,7 @@
 # IF Agent: a terminal app where an AI plays interactive fiction
 
 Status: **phases 1–5 built** (see README.md). Decisions so far:
-- Python + Textual, in this repo under `if-agent/`.
+- Python + Textual, in its own repo at the top level (LPIF).
 - Default model: Claude Sonnet 5.5 (`sonnet` preset). Local models through Ollama and OpenAI-compatible servers.
 - Saves are *earned*: saving costs a token, earned by scoring or exploring; restoring is free.
 - Glulx is supported through RemGlk (tested against a stand-in interpreter only so far).
@@ -193,7 +193,7 @@ tool calls, token usage) so runs can be replayed and compared.
 ## 3. Layout
 
 ```
-if-agent/
+LPIF/                     # the repo is the app: everything lives at the top level
   pyproject.toml          # anthropic, openai, httpx, textual, jericho (optional extra)
   README.md
   models.toml             # model presets: provider, base_url, context size, protocol, price
@@ -228,7 +228,7 @@ on whatever copy they have).
 ## 6. Open questions
 
 1. Python + Textual OK? (The repo is already Python.)
-2. Put it in this repo under `if-agent/`, or in its own repo?
+2. ~~Put it in this repo under `if-agent/`, or in its own repo?~~ Settled: its own repo (LPIF), at the top level.
 3. Default model: Claude Opus 5.5, or a local model (so it costs nothing out of the box)?
 6. Which local servers do you run: just Ollama, or also LM Studio / llama.cpp / vLLM? And roughly what
    hardware (that sets sensible default context sizes and timeouts)?
