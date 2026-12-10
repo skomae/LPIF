@@ -1,0 +1,155 @@
+# ifagent
+
+Watch an AI play classic interactive fiction in your terminal: Zork, Colossal Cave Adventure,
+Inform games and more. You see the game, the AI's thinking, and the same game state the AI sees.
+You can give it a goal, send it advice, approve its moves one at a time, or take over the keyboard.
+
+It works with Claude and with local models (Ollama, LM Studio, llama.cpp, vLLM, MLX, Jan and any
+other OpenAI-compatible server), and it has a benchmark mode for comparing models on the same games.
+
+```
+┌ GAME ──────────────────────┬ AI THINKING ─────────────┬ STATE (the AI sees this too) ┐
+│ > open mailbox             │ ── turn 1 ──             │ Goal   Find the treasure     │
+│ You open the mailbox,      │ Mailboxes usually hold a │ Room   Tool Shed             │
+│ revealing a leaflet.       │ leaflet with a hint...   │ Score 2  Moves 5  Deaths 0   │
+│ > n                        │ ▶ open mailbox  see what │ Map, AI notes, saves ...     │
+└────────────────────────────┴──────────────────────────┴──────────────────────────────┘
+ AUTO · moves 5/400 · calls 5 · tokens 12,000→900 · cached 10,000 · $0.010 · format tools
+ [ Advice for the AI, '> command' for the game, :help ]
+```
+
+## Install
+
+```bash
+cd if-agent
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[jericho,dev]'
+```
+
+Jericho (the Z-machine backend) is Linux-first. Where it won't install, use `--backend dumb` with `dfrotz`.
+For other formats, see [Interpreters](#interpreters).
+
+Story files are not included. Put them in `games/`. Free ones (Adventure, Curses, many Inform games)
+are on the [IF Archive](https://ifarchive.org); for Zork, use your own copy.
+
+## Quick start
+
+With Claude (default model: Claude Sonnet 5.5). Sign in with the Anthropic CLI, or set an API key:
+
+```bash
+ant auth login        # or: export ANTHROPIC_API_KEY=...
+ifagent play games/advent.z5
+```
+
+With a local model:
+
+```bash
+ollama pull qwen3:14b
+ifagent play games/advent.z5 --model ollama:qwen3:14b
+ifagent play games/advent.z5 --model lmstudio:google/gemma-3-27b
+ifagent models --check          # what your local servers have loaded
+```
+
+Other options:
+
+```bash
+ifagent play games/zork1.z5 --goal "Get the lamp and map the whole house" --mode step
+ifagent play games/zork1.z5 --headless --max-moves 100      # plain output, no UI
+ifagent play games/zork1.z5 --saves off --budget 2.00       # no saves; stop at $2
+```
+
+## Using the terminal UI
+
+| You type | What happens |
+|---|---|
+| `text` | Advice for the AI; it sees "Player says: …" on its next turn (in manual mode: a game command) |
+| `> open door` | You type a command into the game yourself, in any mode. The AI sees what you did |
+| `:goal TEXT` | Give the AI a new goal |
+| `:mode auto\|step\|manual\|pause` | Change mode (also F2–F5) |
+| `:notes TEXT` | Replace the AI's notes |
+| `:help`, `:quit` | |
+
+Modes:
+- **auto**: the AI plays on its own (`--delay` slows it down).
+- **step**: the AI proposes each move. Press Enter to run it, `e COMMAND` to run your edit instead, or
+  `n WHY` to reject it (the AI is told why).
+- **manual**: you play and the AI watches. Switch back to auto and it carries on from there.
+- **pause**: nothing runs.
+
+## Saves are earned
+
+By default (`--saves earned`) the AI starts with one save token and can hold three. Saving costs a token;
+restoring is free. It earns a token when the score goes up and for every 5 new rooms it finds.
+That lets it recover from deaths without saving before every move. Typing `SAVE`, `RESTORE`, `UNDO` or `QUIT`
+into the game is blocked; it has to use the save tools. Use `--saves unlimited` or `--saves off` to change this.
+
+## Models
+
+`ifagent/models.toml` holds presets: servers (where to connect) and models (settings and prices).
+Add your own in `~/.config/ifagent/models.toml` or `./models.toml`; they're merged over the defaults.
+A model that just came out needs no preset: use `SERVER:MODEL`, e.g. `ollama:new-model:7b`.
+
+```toml
+[models.my-qwen]
+server = "ollama"
+model = "qwen3:32b"
+context = 32768     # sent as num_ctx
+think = true
+protocol = "auto"   # auto | tools | json | text
+```
+
+Things that differ between models, and how they're handled:
+
+- **How the model sends moves.** Claude uses native tool calls. Local models start with tool calls and
+  switch to a JSON reply (forced by a schema), then to plain `THOUGHT:` / `COMMAND:` lines, if they keep
+  getting it wrong. The number of unreadable replies is recorded, because it's part of what you're testing.
+- **Thinking.** Claude streams a summary of its reasoning. Ollama streams `thinking`;
+  OpenAI-compatible servers stream `reasoning_content`, or `<think>` tags that are split out of the text.
+  Every model also gives a one-line intent for each move.
+- **Memory.** Every turn the model gets the goal, its notes, the map and the current state, so it doesn't
+  depend on old turns. Local models (`memory = "window"`) get as many recent turns as fit their
+  context. Claude (`memory = "full"`) keeps the whole game, using prompt caching and server-side compaction.
+- **Claude settings.** Adaptive thinking with summaries shown, effort from the preset (`--effort`), server-side
+  fallback if a turn is declined, and a goal change sent as a system message.
+
+## Benchmark
+
+```bash
+ifagent bench --models sonnet,ollama:qwen3:14b,lmstudio:google/gemma-3-27b \
+              --games games/advent.z5,games/zork1.z5 --moves 200 --runs 3
+ifagent report bench/20261210-120000            # print the leaderboard again (or several dirs)
+```
+
+Every model gets the same prompt, tools, move budget and game seeds. Each run records best score,
+rooms found, wins, deaths, the share of commands the game didn't understand, unreadable replies,
+reply format used, tokens/second, cost and time. Results go to `bench/<time>/results.jsonl`, and every
+run's full transcript goes to `bench/<time>/runs/`, so you can see exactly where a model got stuck.
+`script:FILE` is a fake "model" that plays the commands in FILE, which is handy for testing a setup offline.
+
+## Interpreters
+
+| Backend | Formats | Notes |
+|---|---|---|
+| `jericho` (default for Z-machine) | `.z3 .z5 .z8` (Zork, Adventure, Inform 6, most Infocom) | In-process. For the ~50 games Jericho knows, reads room, score, inventory and objects from memory; for others, parses the status line. Save/restore is instant |
+| `remglk` (default for Glulx) | `.ulx .gblorb` (Inform 7), and others | Needs an interpreter built with [RemGlk](https://github.com/erkyrath/remglk), e.g. glulxe or bocfel. Speaks JSON, so the status line comes separately. `--interpreter "path/to/glulxe -rngseed {seed} {story}"` |
+| `dumb` | anything with a plain-text interpreter | `dfrotz`, glulxe+CheapGlk, TADS `frob -i plain`, ... `--interpreter "frob -i plain {story}"` |
+
+`remglk` and `dumb` restore a save by restarting with the same random seed and replaying the commands.
+
+## Logs
+
+Each run writes `runs/<time>-<game>-<model>/` with `transcript.jsonl` (every observation, thought,
+action, game output and token count), `meta.json` and `summary.json`.
+
+## Development
+
+```bash
+pytest
+```
+
+The tests use a small original game (`tests/fixtures/testgame.inf`, compiled with Inform 6), a stand-in
+RemGlk interpreter, and mocked Claude, Ollama and OpenAI-compatible servers.
+
+Known gaps: the RemGlk backend has only been tested against the stand-in, not a real RemGlk build.
+Some `dfrotz` builds drop bold text (room titles, "*** You have died ***"), so prefer Jericho for
+Z-machine games.

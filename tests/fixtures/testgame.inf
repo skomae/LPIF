@@ -1,0 +1,57 @@
+! A tiny original test game for ifagent: 4 rooms, 3 points, one death trap.
+Constant Story "THE TEST CELLAR";
+Constant Headline "^A small test game for ifagent.^";
+Constant MAX_SCORE 3;
+Release 1;
+Include "Parser";
+Include "VerbLib";
+
+Object Garden "Garden"
+  with description "A small overgrown garden. A shed stands to the north and a cellar door leads down.",
+       n_to Shed, d_to CellarDoor,
+  has  light;
+
+Object -> mailbox "mailbox"
+  with name 'mailbox' 'box',
+       description "A dented tin mailbox.",
+  has  container openable static;
+
+Object -> -> leaflet "leaflet"
+  with name 'leaflet' 'paper',
+       description "~The key is in the shed. Beware the well.~",
+       after [; Take: if (self hasnt moved) { score++; } ];
+
+Object Shed "Tool Shed"
+  with description "Dusty shelves line the walls. The garden is south. A dark well is east.",
+       s_to Garden, e_to Well,
+  has  light;
+
+Object -> brass_key "brass key"
+  with name 'brass' 'key',
+       after [; Take: if (self hasnt moved) { score++; } ];
+
+Object Well "Edge of the Well"
+  with description "You stand at the slippery edge of a deep well. The shed is west.",
+       w_to Shed,
+       before [; Jump: deadflag = 1; "You leap into the well. That was a mistake."; ],
+  has  light;
+
+Object CellarDoor "cellar door"
+  with name 'cellar' 'door',
+       description "A heavy wooden door set in the ground.",
+       door_to Cellar, door_dir d_to, found_in Garden Cellar,
+       with_key brass_key,
+  has  door openable lockable locked static;
+
+Object Cellar "Cellar"
+  with description "A cool cellar. Stairs lead up.",
+       u_to CellarDoor,
+  has  light;
+
+Object -> treasure "golden idol"
+  with name 'golden' 'idol' 'treasure',
+       after [; Take: if (self hasnt moved) { score++; deadflag = 2; "You have found the treasure!"; } ];
+
+[ Initialise; location = Garden; "^Welcome to the test cellar.^"; ];
+
+Include "Grammar";

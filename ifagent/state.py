@@ -1,0 +1,208 @@
+"""The shared game state: what the player sees in the side panel and what the agent gets every turn."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .backends.base import Facts, TurnResult
+
+DIRECTIONS = {
+    "n": "north", "s": "south", "e": "east", "w": "west",
+    "ne": "northeast", "nw": "northwest", "se": "southeast", "sw": "southwest",
+    "u": "up", "d": "down", "in": "in", "out": "out",
+}
+for _full in list(DIRECTIONS.values()):
+    DIRECTIONS[_full] = _full
+OPPOSITE = {
+    "north": "south", "south": "north", "east": "west", "west": "east",
+    "northeast": "southwest", "southwest": "northeast", "northwest": "southeast",
+    "southeast": "northwest", "up": "down", "down": "up", "in": "out", "out": "in",
+}
+
+
+def direction_of(command: str) -> str | None:
+    """'go north' / 'n' / 'walk n' -> 'north'. None if the command is not a plain movement."""
+    words = command.lower().strip().rstrip(".").split()
+    if words and words[0] in ("go", "walk", "run", "climb", "move") and len(words) > 1:
+        words = words[1:]
+    if len(words) == 1 and words[0] in DIRECTIONS:
+        return DIRECTIONS[words[0]]
+    return None
+
+
+@dataclass
+class AutoMap:
+    """Rooms seen and the exits that were walked, built from (room, direction, room) observations."""
+
+    rooms: dict[str, dict[str, str]] = field(default_factory=dict)   # room -> {direction: room}
+    order: list[str] = field(default_factory=list)                  # first-visit order
+
+    def visit(self, room: str | None) -> bool:
+        """Record a room; return True if it is new."""
+        if not room or room in self.rooms:
+            return False
+        self.rooms[room] = {}
+        self.order.append(room)
+        return True
+
+    def link(self, src: str | None, command: str, dst: str | None) -> None:
+        if not src or not dst or src == dst:
+            return
+        d = direction_of(command)
+        if d is None:
+            return
+        self.visit(src)
+        self.visit(dst)
+        self.rooms[src][d] = dst
+        back = OPPOSITE.get(d)
+        if back and back not in self.rooms[dst]:
+            self.rooms[dst][back] = src + " (?)"   # likely, not yet walked
+
+    def render(self, highlight: str | None = None, limit: int = 40) -> str:
+        lines = []
+        for room in self.order[-limit:]:
+            exits = self.rooms[room]
+            ex = ", ".join(f"{d}→{r}" for d, r in sorted(exits.items())) or "no exits walked yet"
+            mark = "* " if room == highlight else "  "
+            lines.append(f"{mark}{room}: {ex}")
+        if len(self.order) > limit:
+            lines.insert(0, f"  ({len(self.order) - limit} earlier rooms not shown)")
+        return "\n".join(lines)
+
+
+_MAX_SCORE = re.compile(r"out of (?:a possible|a maximum of|a total of)\s+(\d+)", re.I)
+_INV_CMDS = {"i", "inv", "inventory", "take inventory"}
+_INV_LINE = re.compile(r"^\s*(?:an?|the|some|\d+)\s+.+", re.I)
+
+
+@dataclass
+class GameState:
+    """Everything known about the game right now. One object, shown to the player and the agent."""
+
+    game: str = ""
+    goal: str = ""
+    subgoal: str = ""
+    notes: str = ""
+    room: str | None = None
+    score: int | None = None
+    max_score: int | None = None
+    moves: int = 0                    # moves the game reports, or our own count of commands sent
+    turns: int = 0                    # agent model calls
+    inventory: list[str] = field(default_factory=list)
+    inventory_from_game: bool = False  # True when the interpreter told us, not parsed from text
+    objects_here: list[str] = field(default_factory=list)
+    valid_actions: list[str] = field(default_factory=list)
+    last_output: str = ""
+    automap: AutoMap = field(default_factory=AutoMap)
+    deaths: int = 0
+    won: bool = False
+    game_over: bool = False
+    commands: list[str] = field(default_factory=list)
+    invalid_commands: int = 0
+    max_score_seen: int = 0
+
+    def apply(self, command: str | None, result: TurnResult, facts: Facts | None = None) -> dict:
+        """Update from one game turn. Returns what changed: {"new_room", "score_delta", "died", ...}."""
+        prev_room, prev_score = self.room, self.score or 0
+        facts = facts or Facts()
+        room = facts.room or result.room or self.room
+        score = facts.score if facts.score is not None else result.score
+        moves = facts.moves if facts.moves is not None else result.moves
+
+        if command is not None:
+            self.commands.append(command)
+            if _looks_invalid(result.text):
+                self.invalid_commands += 1
+        self.last_output = result.text
+        self.room = room
+        if score is not None:
+            self.score = score
+            self.max_score_seen = max(self.max_score_seen, score)
+        if facts.max_score is not None:
+            self.max_score = facts.max_score
+        else:
+            m = _MAX_SCORE.search(result.text)
+            if m:
+                self.max_score = int(m.group(1))
+        self.moves = moves if moves is not None else self.moves + (1 if command is not None else 0)
+
+        if facts.inventory is not None:
+            self.inventory, self.inventory_from_game = facts.inventory, True
+        elif command is not None and command.lower().strip() in _INV_CMDS:
+            self.inventory = _parse_inventory(result.text)
+        if facts.objects_here is not None:
+            self.objects_here = facts.objects_here
+        if facts.valid_actions is not None:
+            self.valid_actions = facts.valid_actions
+
+        new_room = self.automap.visit(room)
+        if command is not None:
+            self.automap.link(prev_room, command, room)
+        if result.died:
+            self.deaths += 1
+        self.won = self.won or result.won
+        self.game_over = result.game_over
+        return {
+            "new_room": new_room,
+            "room_changed": room != prev_room,
+            "score_delta": (self.score or 0) - prev_score,
+            "died": result.died,
+            "won": result.won,
+            "game_over": result.game_over,
+        }
+
+    def render(self, for_agent: bool = True) -> str:
+        """Compact text form. The same text goes to the agent and the side panel."""
+        score = "?" if self.score is None else str(self.score)
+        if self.max_score:
+            score += f" / {self.max_score}"
+        parts = [
+            f"GOAL: {self.goal or '(none)'}",
+            f"CURRENT SUBGOAL: {self.subgoal or '(none)'}",
+            f"ROOM: {self.room or '(unknown)'}",
+            f"SCORE: {score}    MOVES: {self.moves}    DEATHS: {self.deaths}",
+        ]
+        if self.inventory:
+            src = "" if self.inventory_from_game else " (from your last INVENTORY)"
+            parts.append(f"INVENTORY{src}: " + ", ".join(self.inventory))
+        else:
+            parts.append("INVENTORY: " + ("empty" if self.inventory_from_game else "(unknown - type INVENTORY to check)"))
+        if self.objects_here:
+            parts.append("OBJECTS HERE: " + ", ".join(self.objects_here))
+        if self.valid_actions and for_agent:
+            parts.append("SOME VALID ACTIONS HERE: " + "; ".join(self.valid_actions[:30]))
+        parts.append(f"MAP ({len(self.automap.rooms)} rooms; * = you are here):\n" + (self.automap.render(self.room) or "  (nothing yet)"))
+        parts.append("YOUR NOTES:\n" + (self.notes.strip() or "(empty)"))
+        if self.commands:
+            parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))
+        return "\n".join(parts)
+
+
+_INVALID = re.compile(
+    r"(i don'?t (know|understand)|that'?s not a verb|you can'?t see any such|"
+    r"i only understood you as far as|not something you need to refer to|"
+    r"you used the word .* in a way that i don'?t understand|i beg your pardon|what do you want to)",
+    re.I,
+)
+
+
+def _looks_invalid(text: str) -> bool:
+    return bool(_INVALID.search(text[:300]))
+
+
+def _parse_inventory(text: str) -> list[str]:
+    if re.search(r"(empty[- ]handed|carrying nothing|not carrying anything|have nothing)", text, re.I):
+        return []
+    items = []
+    for line in text.splitlines():
+        line = line.strip().rstrip(".")
+        if not line or line.lower().startswith(("you are carrying", "you have", "you're carrying")):
+            continue
+        if _INV_LINE.match(line) or line.startswith(("-", "•")):
+            items.append(line.lstrip("-• ").strip())
+    if not items:  # single-line form: "You are carrying a lamp, a sword and a leaflet."
+        m = re.search(r"(?:carrying|you have)\s*:?\s*(.+)", text, re.I | re.S)
+        if m:
+            items = [p.strip(" .\n") for p in re.split(r",|\band\b", m.group(1)) if p.strip(" .\n")]
+    return items

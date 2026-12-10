@@ -1,6 +1,10 @@
 # IF Agent: a terminal app where an AI plays interactive fiction
 
-Status: **draft plan, nothing built yet**
+Status: **phases 1–5 built** (see README.md). Decisions so far:
+- Python + Textual, in this repo under `if-agent/`.
+- Default model: Claude Sonnet 5.5 (`sonnet` preset). Local models through Ollama and OpenAI-compatible servers.
+- Saves are *earned*: saving costs a token, earned by scoring or exploring; restoring is free.
+- Glulx is supported through RemGlk (tested against a stand-in interpreter only so far).
 
 ## 1. What we're building
 

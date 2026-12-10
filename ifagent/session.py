@@ -1,0 +1,465 @@
+"""The orchestrator: runs the turn loop between a game backend and a model provider.
+
+The UI (TUI or headless printer) subscribes to events and calls the control methods
+(say, set_goal, player_command, set_mode, approve, reject, stop).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from . import prompts
+from .backends import GameBackend, TurnResult
+from .log import RunLog
+from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
+from .saves import SaveBank
+from .state import GameState
+
+MODES = ("auto", "step", "manual", "pause")
+BLOCKED = {"save", "restore", "undo", "oops", "quit", "q", "script", "unscript", "transcript", "noscript"}
+
+
+# --------------------------------------------------------------------------- events
+
+@dataclass
+class GameText:
+    text: str
+    command: str | None = None
+    by: str = "agent"              # agent | player | system
+
+
+@dataclass
+class AgentThinking:
+    text: str                       # streamed piece
+
+
+@dataclass
+class AgentText:
+    text: str                       # streamed piece of visible reply text
+
+
+@dataclass
+class TurnStarted:
+    turn: int
+
+
+@dataclass
+class AgentAction:
+    action: Action
+    pending: bool = False           # waiting for the player's approval (step mode)
+
+
+@dataclass
+class StateChanged:
+    state: GameState
+
+
+@dataclass
+class Info:
+    text: str
+    level: str = "info"             # info | warn | error | good
+
+
+@dataclass
+class UsageUpdate:
+    stats: Any
+
+
+@dataclass
+class ModeChanged:
+    mode: str
+
+
+@dataclass
+class Finished:
+    reason: str
+    summary: dict
+
+
+# --------------------------------------------------------------------------- config
+
+@dataclass
+class SessionConfig:
+    goal: str = ""
+    mode: str = "auto"
+    max_moves: int = 400
+    max_cost: float | None = None
+    max_deaths: int = 20
+    save_mode: str = "earned"
+    delay: float = 0.0               # seconds between moves in auto mode
+    valid_actions: bool = False      # ask Jericho for valid actions each turn (slow, supported games only)
+    stall_moves: int = 40            # nudge after this many moves without progress
+    log_dir: str | None = "runs"
+    stop_when_won: bool = True
+
+
+@dataclass
+class _Decision:
+    approve: bool
+    command: str | None = None
+    note: str = ""
+
+
+class Session:
+    def __init__(self, backend: GameBackend, provider: Provider, cfg: SessionConfig, game_name: str = "game"):
+        self.backend = backend
+        self.provider = provider
+        self.cfg = cfg
+        self.game_name = game_name
+        self.state = GameState(game=game_name, goal=cfg.goal or prompts.DEFAULT_GOAL)
+        self.saves = SaveBank(mode=cfg.save_mode)
+        self.mode = cfg.mode
+        self.listeners: list[Callable[[Any], None]] = []
+        self.log = RunLog(cfg.log_dir or ".", game_name, provider.cfg.name, enabled=cfg.log_dir is not None)
+
+        self._pending_text: list[str] = []          # game output the agent has not seen yet
+        self._player_msgs: list[str] = []
+        self._warnings: list[str] = []
+        self._system_note: str | None = None
+        self._manual: asyncio.Queue[str] = asyncio.Queue()
+        self._wake = asyncio.Event()
+        self._decision: asyncio.Future[_Decision] | None = None
+        self._stop_reason: str | None = None
+        self.finished: Finished | None = None
+        self.agent_moves = 0
+        self.player_moves = 0
+        self._consecutive_failures = 0
+        self._recent: list[str] = []
+        self._last_progress_move = 0
+        self._t0 = time.monotonic()
+
+    # ------------------------------------------------------------------ events
+    def emit(self, event: Any) -> None:
+        for fn in list(self.listeners):
+            fn(event)
+
+    def subscribe(self, fn: Callable[[Any], None]) -> None:
+        self.listeners.append(fn)
+
+    # ------------------------------------------------------------------ controls (called by the UI)
+    def say(self, text: str) -> None:
+        """Advice or an instruction for the agent; it sees it on its next turn."""
+        self._player_msgs.append(text.strip())
+        self.log.write("player_message", text=text)
+        self.emit(Info(f"You → agent: {text}"))
+        self._wake.set()
+
+    def set_goal(self, goal: str) -> None:
+        self.state.goal = goal.strip()
+        self._system_note = f"The player has set a new goal: {self.state.goal}"
+        self.log.write("goal", goal=goal)
+        self.emit(Info(f"New goal: {goal}", "good"))
+        self.emit(StateChanged(self.state))
+        self._wake.set()
+
+    def player_command(self, command: str) -> None:
+        """A command the player types straight into the game."""
+        self._manual.put_nowait(command)
+        self._wake.set()
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}")
+        self.mode = mode
+        self.emit(ModeChanged(mode))
+        if mode != "step" and self._decision and not self._decision.done():
+            self._decision.set_result(_Decision(True))   # leaving step mode approves the pending move
+        self._wake.set()
+
+    def approve(self, command: str | None = None) -> None:
+        if self._decision and not self._decision.done():
+            self._decision.set_result(_Decision(True, command or None))
+
+    def reject(self, note: str = "") -> None:
+        if self._decision and not self._decision.done():
+            self._decision.set_result(_Decision(False, note=note))
+
+    @property
+    def awaiting_approval(self) -> bool:
+        return self._decision is not None and not self._decision.done()
+
+    def stop(self, reason: str = "stopped by player") -> None:
+        self._stop_reason = reason
+        if self._decision and not self._decision.done():
+            self._decision.set_result(_Decision(False, note="stopping"))
+        self._wake.set()
+
+    # ------------------------------------------------------------------ main loop
+    async def run(self) -> Finished:
+        self.provider.start(prompts.system_prompt(self.game_name, self.state.goal, self.saves.mode),
+                            saves_enabled=self.saves.enabled)
+        self.log.write_json("meta.json", {
+            "game": self.game_name, "model": self.provider.cfg.name, "model_id": self.provider.cfg.model,
+            "server": self.provider.cfg.server, "backend": self.backend.name, "config": self.cfg.__dict__,
+        })
+        self.log.write("system_prompt", text=self.provider.system)
+        result = await asyncio.to_thread(self.backend.start)
+        await self._after_turn(None, result, by="system")
+        self.emit(ModeChanged(self.mode))
+        try:
+            while self._stop_reason is None:
+                while not self._manual.empty():
+                    await self._run_player_command(self._manual.get_nowait())
+                if self._stop_reason:
+                    break
+                reason = self._limit_reached()
+                if reason:
+                    self._stop_reason = reason
+                    break
+                if self.mode in ("pause", "manual"):
+                    self._wake.clear()
+                    await self._wake.wait()
+                    continue
+                await self._agent_turn()
+                if self.mode == "auto" and self.cfg.delay and self._stop_reason is None:
+                    self._wake.clear()
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), self.cfg.delay)
+                    except asyncio.TimeoutError:
+                        pass
+        except Exception as e:  # never take the UI down with us; report it as the finish reason
+            self._stop_reason = f"error: {type(e).__name__}: {e}"
+            self.log.write("crash", error=repr(e))
+        finally:
+            fin = Finished(self._stop_reason or "stopped", self.summary())
+            self.finished = fin
+            self.log.write("finished", reason=fin.reason)
+            self.log.write_json("summary.json", fin.summary)
+            self.log.close()
+            self.emit(fin)
+        return fin
+
+    def _limit_reached(self) -> str | None:
+        if self.state.won and self.cfg.stop_when_won:
+            return "won"
+        if self.agent_moves >= self.cfg.max_moves:
+            return f"move limit ({self.cfg.max_moves})"
+        if self.cfg.max_cost is not None and self.provider.stats.cost >= self.cfg.max_cost:
+            return f"budget reached (${self.provider.stats.cost:.2f})"
+        if self.state.deaths >= self.cfg.max_deaths:
+            return f"died {self.state.deaths} times"
+        return None
+
+    # ------------------------------------------------------------------ agent turn
+    def _observation(self) -> str:
+        text = "\n\n".join(self._pending_text)
+        obs = prompts.observation(text, self.state.render(), self.saves.describe(),
+                                  self._player_msgs, self._warnings)
+        self._pending_text, self._player_msgs, self._warnings = [], [], []
+        return obs
+
+    async def _agent_turn(self) -> None:
+        obs = self._observation()
+        note, self._system_note = self._system_note, None
+        self.state.turns += 1
+        self.emit(TurnStarted(self.state.turns))
+        self.log.write("observation", turn=self.state.turns, text=obs, system_note=note)
+        action: Action | None = None
+        failed: Failed | None = None
+        thinking: list[str] = []
+        text: list[str] = []
+        async for ev in self.provider.step(obs, note):
+            if isinstance(ev, Thinking):
+                thinking.append(ev.text)
+                self.emit(AgentThinking(ev.text))
+            elif isinstance(ev, Text):
+                text.append(ev.text)
+                self.emit(AgentText(ev.text))
+            elif isinstance(ev, Usage):
+                self.emit(UsageUpdate(self.provider.stats))
+            elif isinstance(ev, Notice):
+                self.log.write("notice", text=ev.text)
+                self.emit(Info(ev.text, "warn"))
+            elif isinstance(ev, Acted):
+                action = ev.action
+            elif isinstance(ev, Failed):
+                failed = ev
+        self.log.write("agent", turn=self.state.turns, thinking="".join(thinking), text="".join(text),
+                       action=action.__dict__ if action else None, failed=failed.reason if failed else None)
+
+        if failed or action is None:
+            reason = failed.reason if failed else "no action"
+            self._consecutive_failures += 1
+            self.emit(Info(reason, "error"))
+            if (failed and failed.fatal) or self._consecutive_failures >= 3:
+                self._stop_reason = f"error: {reason}"
+            else:
+                self._pending_text.append(f"(Your previous turn could not be used: {reason}. Please continue.)")
+            return
+        self._consecutive_failures = 0
+
+        if action.notes is not None:
+            self.state.notes = action.notes
+        if action.subgoal is not None:
+            self.state.subgoal = action.subgoal
+        if action.notes is not None or action.subgoal is not None:
+            self.emit(StateChanged(self.state))
+
+        if self.mode == "step":
+            self._decision = asyncio.get_running_loop().create_future()
+            self.emit(AgentAction(action, pending=True))
+            decision = await self._await_decision()
+            self._decision = None
+            if self._stop_reason:
+                return
+            if not decision.approve:
+                msg = f"The player did not let you do '{action.describe()}'."
+                if decision.note:
+                    msg += f" They said: {decision.note}"
+                self._pending_text.append(msg)
+                self.log.write("rejected", action=action.describe(), note=decision.note)
+                self.emit(Info("Move rejected.", "warn"))
+                return
+            if decision.command and action.kind == "command" and decision.command != action.command:
+                self._pending_text.append(f"(The player changed your command '{action.command}' to '{decision.command}'.)")
+                action.command = decision.command
+        else:
+            self.emit(AgentAction(action))
+        await self._execute(action)
+
+    async def _await_decision(self) -> _Decision:
+        """Wait for approve/reject, running any commands the player types in the meantime."""
+        assert self._decision is not None
+        while not self._decision.done():
+            while not self._manual.empty():
+                await self._run_player_command(self._manual.get_nowait())
+            self._wake.clear()
+            waker = asyncio.ensure_future(self._wake.wait())
+            await asyncio.wait({self._decision, waker}, return_when=asyncio.FIRST_COMPLETED)
+            waker.cancel()
+        return self._decision.result()
+
+    async def _execute(self, action: Action) -> None:
+        if action.kind == "save":
+            await self._save(action.slot)
+            return
+        if action.kind == "restore":
+            await self._restore(action.slot)
+            return
+        cmd = action.command.strip()
+        word = cmd.lower().split()[0] if cmd else ""
+        if word in BLOCKED and not (word == "undo" and self.saves.mode == "unlimited"):
+            self._pending_text.append(
+                f"> {cmd}\n[ifagent] '{word.upper()}' is handled outside the game here."
+                + (" Use the save_game / restore_game tools." if self.saves.enabled else " Saving is turned off."))
+            self.emit(Info(f"Blocked meta-command: {cmd}", "warn"))
+            return
+        if word == "restart" and cmd.lower() in ("restart", "restart game"):
+            if not self.state.game_over:
+                self._pending_text.append(f"> {cmd}\n[ifagent] RESTART is only allowed after the game has ended.")
+                return
+            result = await asyncio.to_thread(self.backend.start)
+            self.agent_moves += 1
+            await self._after_turn(None, result, by="agent", label="RESTART")
+            return
+        self.agent_moves += 1
+        result = await asyncio.to_thread(self.backend.send, cmd)
+        await self._after_turn(cmd, result, by="agent")
+
+    async def _run_player_command(self, cmd: str) -> None:
+        cmd = cmd.strip()
+        if not cmd:
+            return
+        self.player_moves += 1
+        if cmd.lower() == "restart":
+            result = await asyncio.to_thread(self.backend.start)
+            await self._after_turn(None, result, by="player", label="RESTART")
+            return
+        result = await asyncio.to_thread(self.backend.send, cmd)
+        await self._after_turn(cmd, result, by="player")
+
+    async def _after_turn(self, cmd: str | None, result: TurnResult, by: str, label: str | None = None) -> None:
+        facts = await asyncio.to_thread(self.backend.facts, self.cfg.valid_actions)
+        changes = self.state.apply(cmd, result, facts)
+        shown = cmd or label
+        self.log.write("game", by=by, command=shown, text=result.text, room=self.state.room,
+                       score=self.state.score, moves=self.state.moves)
+        self.emit(GameText(result.text, shown, by))
+        prefix = ""
+        if by == "player" and shown:
+            prefix = f"> {shown}   (typed by the player)\n"
+        elif shown and by == "agent":
+            prefix = f"> {shown}\n"
+        self._pending_text.append(prefix + result.text)
+
+        earned = self.saves.on_progress(changes["score_delta"], changes["new_room"])
+        if earned:
+            self._warnings.append(earned)
+            self.emit(Info(earned, "good"))
+        if changes["score_delta"] > 0 or changes["new_room"]:
+            self._last_progress_move = self.agent_moves
+        if changes["score_delta"]:
+            self.emit(Info(f"Score {'+' if changes['score_delta'] > 0 else ''}{changes['score_delta']} → {self.state.score}", "good"))
+        if changes["won"]:
+            self.emit(Info("The game is won!", "good"))
+        elif changes["game_over"]:
+            self.emit(Info("The game has ended (probably a death).", "error"))
+            self._warnings.append("The game has ended. Restore a save or type RESTART.")
+        if cmd and by == "agent":
+            self._check_loops(cmd, result.text)
+        self.emit(StateChanged(self.state))
+
+    def _check_loops(self, cmd: str, text: str) -> None:
+        key = hashlib.sha1(f"{self.state.room}|{cmd.lower()}|{text}".encode()).hexdigest()
+        self._recent = (self._recent + [key])[-6:]
+        if self._recent.count(key) >= 3:
+            self._warnings.append(f"You have tried '{cmd}' here several times with the same result. Try something different.")
+        if self.agent_moves - self._last_progress_move >= self.cfg.stall_moves:
+            self._last_progress_move = self.agent_moves
+            self._warnings.append(f"No new rooms or points in the last {self.cfg.stall_moves} moves. "
+                                  "Review your notes and map, and try unexplored exits or unsolved puzzles.")
+
+    # ------------------------------------------------------------------ saves
+    async def _save(self, slot: str) -> None:
+        ok, why = self.saves.can_save(slot)
+        if not ok:
+            self._pending_text.append(f"[ifagent] Could not save: {why}")
+            self.emit(Info(f"Save refused: {why}", "warn"))
+            return
+        snap = await asyncio.to_thread(self.backend.save_state)
+        msg = self.saves.save(slot, (snap, self._state_snapshot()), self.state.room, self.state.score, self.state.moves)
+        self._pending_text.append(f"[ifagent] {msg}")
+        self.log.write("save", slot=slot)
+        self.emit(Info(msg, "good"))
+
+    async def _restore(self, slot: str) -> None:
+        try:
+            saved = self.saves.get(slot)
+        except (KeyError, PermissionError) as e:
+            self._pending_text.append(f"[ifagent] Could not restore: {e.args[0]}")
+            self.emit(Info(f"Restore failed: {e.args[0]}", "warn"))
+            return
+        snap, st = saved.snapshot
+        result = await asyncio.to_thread(self.backend.restore_state, snap)
+        self.state.score, self.state.moves = st["score"], st["moves"]
+        self.state.won, self.state.game_over = False, False
+        self.log.write("restore", slot=slot)
+        self.emit(Info(f"Restored slot {slot!r}.", "good"))
+        await self._after_turn(None, result, by="system", label=f"RESTORE {slot}")
+        self._pending_text[-1] = f"[ifagent] Restored slot {slot!r}.\n" + self._pending_text[-1]
+
+    def _state_snapshot(self) -> dict:
+        return {"score": self.state.score, "moves": self.state.moves}
+
+    # ------------------------------------------------------------------ summary
+    def summary(self) -> dict:
+        s, p = self.state, self.provider.stats
+        return {
+            "game": self.game_name, "model": self.provider.cfg.name, "model_id": self.provider.cfg.model,
+            "server": self.provider.cfg.server, "backend": self.backend.name,
+            "finish": self._stop_reason or "stopped", "won": s.won,
+            "score": s.score, "max_score": s.max_score, "best_score": s.max_score_seen,
+            "rooms": len(s.automap.rooms), "agent_moves": self.agent_moves, "player_moves": self.player_moves,
+            "game_moves": s.moves, "deaths": s.deaths, "invalid_commands": s.invalid_commands,
+            "model_calls": p.calls, "protocol": p.protocol, "protocol_failures": p.protocol_failures,
+            "tokens_in": p.tokens_in, "tokens_out": p.tokens_out, "cache_read": p.cache_read,
+            "cache_write": p.cache_write, "cost_usd": round(p.cost, 4), "model_seconds": round(p.seconds, 1),
+            "tokens_per_second": round(p.tokens_per_second, 1), "saves": self.saves.saves_made,
+            "restores": self.saves.restores_made, "wall_seconds": round(time.monotonic() - self._t0, 1),
+            "log_dir": str(self.log.dir) if self.log.enabled else None,
+        }
