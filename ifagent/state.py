@@ -96,6 +96,7 @@ class GameState:
     last_output: str = ""
     automap: AutoMap = field(default_factory=AutoMap)
     deaths: int = 0
+    restores: int = 0                 # times the player went back to a save
     won: bool = False
     game_over: bool = False
     commands: list[str] = field(default_factory=list)
@@ -130,7 +131,7 @@ class GameState:
         if facts.inventory is not None:
             self.inventory, self.inventory_from_game = facts.inventory, True
         elif command is not None and command.lower().strip() in _INV_CMDS:
-            self.inventory = _parse_inventory(result.text)
+            self.inventory, self.inventory_from_game = _parse_inventory(result.text), False
         if facts.objects_here is not None:
             self.objects_here = facts.objects_here
         if facts.valid_actions is not None:
@@ -152,6 +153,31 @@ class GameState:
             "game_over": result.game_over,
         }
 
+    def forget_inventory(self) -> None:
+        """Drop the stale list. Used when the game state changed underneath us (restore)."""
+        self.inventory, self.inventory_from_game = [], False
+
+    def snapshot(self) -> dict:
+        """Everything a save slot must carry. The interpreter holds the world; this holds
+        what we inferred, so a restore does not resurrect the state we had after the save.
+        Deaths are left out on purpose: they are a lifetime count, not a thing you can undo."""
+        return {
+            "score": self.score, "moves": self.moves, "room": self.room,
+            "inventory": list(self.inventory), "inventory_from_game": self.inventory_from_game,
+            "notes": self.notes, "subgoal": self.subgoal,
+        }
+
+    def restore_from(self, snap: dict) -> None:
+        self.score = snap.get("score", self.score)
+        self.moves = snap.get("moves", self.moves)
+        self.room = snap.get("room", self.room)
+        self.inventory = list(snap.get("inventory") or [])
+        self.inventory_from_game = bool(snap.get("inventory_from_game", False))
+        self.notes = snap.get("notes", self.notes)
+        self.subgoal = snap.get("subgoal", self.subgoal)
+        self.won = False
+        self.game_over = False
+
     def render(self, for_agent: bool = True) -> str:
         """Compact text form. The same text goes to the agent and the side panel."""
         score = "?" if self.score is None else str(self.score)
@@ -161,7 +187,7 @@ class GameState:
             f"GOAL: {self.goal or '(none)'}",
             f"CURRENT SUBGOAL: {self.subgoal or '(none)'}",
             f"ROOM: {self.room or '(unknown)'}",
-            f"SCORE: {score}    MOVES: {self.moves}    DEATHS: {self.deaths}",
+            f"SCORE: {score}    MOVES: {self.moves}    DEATHS: {self.deaths}    RESTORES: {self.restores}",
         ]
         if self.inventory:
             src = "" if self.inventory_from_game else " (from your last INVENTORY)"
