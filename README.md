@@ -138,13 +138,35 @@ run's full transcript goes to `bench/<time>/runs/`, so you can see exactly where
 
 ## Interpreters
 
-| Backend | Formats | Notes |
-|---|---|---|
-| `jericho` (default for Z-machine) | `.z3 .z5 .z8` (Zork, Adventure, Inform 6, most Infocom) | In-process. For the ~50 games Jericho knows, reads room, score, inventory and objects from memory; for others, parses the status line. Save/restore is instant |
-| `remglk` (default for Glulx) | `.ulx .gblorb` (Inform 7), and others | Needs an interpreter built with [RemGlk](https://github.com/erkyrath/remglk), e.g. glulxe or bocfel. Speaks JSON, so the status line comes separately. `--interpreter "path/to/glulxe -rngseed {seed} {story}"` |
-| `dumb` | anything with a plain-text interpreter | `dfrotz`, glulxe+CheapGlk, TADS `frob -i plain`, ... `--interpreter "frob -i plain {story}"` |
+`ifagent engines` prints the whole matrix for this machine — every format it recognises, the
+runner(s) for each, whether that runner is installed, and what to install if it is not.
+`ifagent engines games/advent.z5` also sniffs a specific story file.
 
-`remglk` and `dumb` restore a save by restarting with the same random seed and replaying the commands.
+| Format | Extensions | Preferred runner | Install |
+|---|---|---|---|
+| Z-machine | `.z1`–`.z8` `.zlb` `.zblorb` | `jericho` (in-process), else `dfrotz` | `pip install 'ifagent[jericho]'` / `brew install frotz` |
+| Glulx | `.ulx` `.gblorb` `.glb` `.blb` | `glulxe-cheapglk` | build glulxe against [CheapGlk](https://github.com/erkyrath/cheapglk) |
+| TADS 2 / 3 | `.gam` `.t3` | `frob -i plain` | build [frobtads](https://github.com/realnc/frobtads) |
+| Hugo | `.hex` `.hug` | `hugo` | build the interpreter from generalcoffee.com — **not** Homebrew's `hugo`, which is a static-site generator |
+| Alan | `.acd` `.a3c` | `alan` | build from alanif.se |
+| Scott Adams | `.dat` `.sao` | `scottfree` | build from the IF Archive interpreters collection |
+| ADRIFT | `.taf` | none | needs frankenadrift under wine; not supported here |
+
+Detection reads the **header, not the extension**: a `.dat` can be Z-code or Scott Adams, and a
+`.gblorb` can carry either a Z-machine or a Glulx executable, so the magic bytes (and the
+blorb's executable chunk) decide. `--backend`/`--interpreter` still override everything.
+
+| Backend | What it is |
+|---|---|
+| `jericho` | In-process Z-machine. For the ~50 games Jericho knows, reads room, score, inventory and objects from memory; otherwise parses the status line. Instant save/restore |
+| `dumb` | Any interpreter with a plain-text mode, driven over stdin/stdout: `dfrotz`, glulxe+CheapGlk, TADS `frob -i plain`, `scottfree`, ... |
+| `remglk` | Interpreter built with [RemGlk](https://github.com/erkyrath/remglk). Speaks JSON, so the status line comes separately. `--interpreter "path/to/glulxe -rngseed {seed} {story}"` |
+
+`dumb` and `remglk` restore a save by restarting with the same random seed and replaying the
+commands, so a game with a seeded RNG rewinds exactly.
+
+One trap worth knowing: a Glulx interpreter built against ncurses (Homebrew's `glulxe`) prints
+nothing when its stdin is a pipe. Use a CheapGlk build, which is what `glulxe-cheapglk` is.
 
 ## Logs
 
