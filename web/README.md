@@ -117,6 +117,19 @@ transcribe halves are verified (JFK's "ask not what your country can do for you"
 correctly), and the button/state wiring was checked, but `getUserMedia` needs a real device
 and a permission prompt.
 
+## "Thinking" models
+
+Qwen3- and DeepSeek-class models stream a chain of thought and only then answer. For one game
+move that is seconds of latency and hundreds of tokens spent deciding to type "look". The model
+setting **Skip the model's thinking step** (on by default, self-hosted providers only) sends
+`chat_template_kwargs: {"enable_thinking": false}`. Measured against the same 9B model on oMLX:
+9.4 s and no answer at all, versus 3.0 s and a complete JSON command.
+
+Servers that do not know the setting reject the request; the body is then rebuilt without it and
+retried once, exactly like the `stream_options` fallback. The reasoning is still captured when a
+model insists on thinking — it feeds the live trace, and if the reply is empty because the budget
+ran out mid-thought, a command is salvaged from the reasoning rather than failing the turn.
+
 ## "Load failed" with a local model server
 
 The site is served over **HTTPS**. A browser will not let an HTTPS page call a plain-HTTP
