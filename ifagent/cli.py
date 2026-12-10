@@ -77,6 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("models", help="list model presets; --check asks local servers what they have")
     m.add_argument("--check", action="store_true")
 
+    e = sub.add_parser("engines", help="list IF engines and interpreters this machine can run")
+    e.add_argument("story", nargs="?", help="also report what this story file is")
+
     a = ap.parse_args(argv)
     try:
         if a.cmd == "play":
@@ -95,6 +98,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if a.cmd == "models":
             return asyncio.run(_models(a.check))
+        if a.cmd == "engines":
+            return _engines(a.story)
     except (ValueError, FileNotFoundError, RuntimeError) as e:
         print(f"ifagent: {e}", file=sys.stderr)
         return 2
@@ -165,6 +170,50 @@ async def _models(check: bool) -> int:
                 c.print(f"[dim]{name}: not reachable ({type(e).__name__})[/]")
             finally:
                 await prov.aclose()
+    return 0
+
+
+def _engines(story: str | None = None) -> int:
+    from rich.console import Console
+    from rich.table import Table
+
+    from .engines import FORMATS, best_runner, detect_format, matrix
+
+    c = Console(highlight=False)
+    t = Table(title="IF engines", padding=(0, 1))
+    t.add_column("format", no_wrap=True)
+    t.add_column("extensions", no_wrap=True)
+    t.add_column("runner", no_wrap=True)
+    t.add_column("backend", no_wrap=True)
+    t.add_column("status", no_wrap=True)
+    t.add_column("install", overflow="fold", max_width=44)
+    last_format = None
+    for row in matrix():
+        status = "[green]ready[/]" if row["available"] else "[dim]missing[/]"
+        fmt = str(row["format"]) if row["format"] != last_format else ""
+        exts = str(row["extensions"]) if row["format"] != last_format else ""
+        last_format = row["format"]
+        install = "" if row["available"] else str(row["install"])
+        t.add_row(fmt, exts, str(row["runner"]), str(row["backend"]), status, install)
+    c.print(t)
+
+    c.print("[dim]--backend auto picks the first ready runner for the story's format. "
+            "Override with --backend and --interpreter.[/]")
+
+    if story:
+        from pathlib import Path
+        if not Path(story).is_file():
+            c.print(f"[red]no story file at {story}[/]")
+            return 2
+        fmt = detect_format(story)
+        label = FORMATS[fmt].label if fmt in FORMATS else "unknown"
+        runner = best_runner(fmt) if fmt in FORMATS else None
+        c.print(f"\n{story}\n  format: [bold]{fmt}[/] ({label})")
+        if runner:
+            c.print(f"  auto would use: [green]{runner.name}[/] via the {runner.backend} backend")
+        else:
+            from .engines import explain
+            c.print(f"  [yellow]not playable here[/]\n{explain(fmt)}")
     return 0
 
 
