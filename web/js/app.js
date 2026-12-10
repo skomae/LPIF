@@ -471,6 +471,7 @@ function renderState(s) {
   $('notes').textContent = s.notes || 'nothing yet';
   $('rooms').innerHTML = s.rooms.map((r) => `<span class="room-pill">${escapeHtml(r)}</span>`).join('');
   $('roomCount').textContent = s.rooms.length ? `· ${s.rooms.length}` : '';
+  renderSlots(s);
 
   // The status bar is driven from tracked state, not only from the interpreter:
   // V5+ games never call showStatusLine, so they would otherwise sit at "—".
@@ -478,6 +479,44 @@ function renderState(s) {
   $('stRoom').textContent = room;
   $('stScore').textContent = s.score != null ? `Score ${s.score}` : '';
   $('stMoves').textContent = s.moves ? `Moves ${s.moves}` : '';
+}
+
+/**
+ * The three save slots. A slot shows where it was taken, because "A" alone tells nobody
+ * anything; the buttons are the same actions the agent has, with the same token rule.
+ */
+function renderSlots(s) {
+  const tokens = s.saves ? s.saves.tokens : 1;
+  $('saveTokens').textContent = `· ${tokens} token${tokens === 1 ? '' : 's'}`;
+  const host = $('slots');
+  host.innerHTML = '';
+  for (const entry of s.slots || []) {
+    const label = entry.slot.toUpperCase();
+    const meta = entry.meta || {};
+    const where = entry.filled
+      ? `${escapeHtml(meta.room || 'unknown room')} · move ${meta.moves ?? '?'}`
+      : 'empty';
+
+    const row = document.createElement('div');
+    row.className = 'slot';
+    row.innerHTML = `<b>${label}</b><span class="slot-info">${where}</span>`;
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'mini';
+    saveBtn.textContent = 'save';
+    saveBtn.disabled = tokens <= 0;
+    saveBtn.addEventListener('click', () => {
+      if (agent) agent.saveSlot(entry.slot).catch((e) => toast(e.message, 'err'));
+    });
+    const restoreBtn = document.createElement('button');
+    restoreBtn.className = 'mini';
+    restoreBtn.textContent = 'back';
+    restoreBtn.disabled = !entry.filled;
+    restoreBtn.addEventListener('click', () => {
+      if (agent) agent.restoreSlot(entry.slot).catch((e) => toast(e.message, 'err'));
+    });
+    row.append(saveBtn, restoreBtn);
+    host.appendChild(row);
+  }
 }
 
 // ---------------------------------------------------------------- wiring
