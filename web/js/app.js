@@ -30,6 +30,7 @@ const defaultSettings = {
   stallMoves: 40,
   mode: 'auto',
   goal: '',
+  noThinking: true,
   wasm: false,
   wasmModel: WASM_DEFAULT,
   voice: false,
@@ -100,6 +101,7 @@ function syncSettingsForm() {
   $('tempInput').value = settings.temperature;
   $('maxMovesInput').value = settings.maxMoves;
   $('cooldownInput').value = settings.cooldown;
+  $('noThinkingToggle').checked = settings.noThinking !== false;
   $('settingsMsg').textContent = p?.keyUrl ? `Get a key: ${p.keyUrl}` : (p?.hint || '');
   $('settingsMsg').className = 'msg';
 
@@ -244,6 +246,7 @@ function saveSettingsFromForm() {
     baseUrl: provider === 'wasm' ? '' : $('baseUrlInput').value.trim(),
     wasm: $('wasmToggle').checked,
     wasmModel: $('wasmModelSel').value,
+    noThinking: $('noThinkingToggle').checked,
     voice: $('voiceToggle').checked,
     voiceModel: $('voiceModelSel').value,
     temperature: Math.max(0, Math.min(2, Number($('tempInput').value) || 0)),
@@ -546,18 +549,62 @@ function boot() {
     const status = $('wasmStatus');
     const meter = $('wasmMeter');
     const fill = $('wasmMeterFill');
+    const expectedMB = Number(sizeOf(spec)) || 0;
     status.className = 'msg';
-    status.textContent = `Loading ${spec.label} — the first run downloads about ${sizeOf(spec)} MB.`;
     meter.hidden = false;
     fill.style.width = '0%';
-    let last = 0;
+
+    // Browsers hand out less cache than people expect — a few hundred MB on a phone. Starting a
+    // 180 MB download into a smaller quota fails partway through and looks exactly like a hang.
+    const st = await storageInfo().catch(() => null);
+    if (st && st.quota && expectedMB && st.quota / 1048576 < expectedMB * 1.4) {
+      status.className = 'msg err';
+      status.textContent = `This browser offers about ${Math.round(st.quota / 1048576)} MB of storage and `
+        + `${spec.label} needs ${expectedMB} MB, so the download would fail partway. Try the smallest model, `
+        + 'or clear site data first.';
+      meter.hidden = true;
+      return;
+    }
+    status.textContent = `Starting ${spec.label} — about ${expectedMB} MB.`;
+
+    // Progress arrives per file and restarts at 0 for each one, so the bar has to be built from
+    // the bytes across all of them; otherwise it sits at "tokenizer.json 100%" for the whole
+    // weight download, which is most of it.
+    const files = new Map();
+    let lastEvent = Date.now();
+    const paint = () => {
+      let loaded = 0, total = 0;
+      for (const f of files.values()) { loaded += f.loaded; total += f.total; }
+      const mb = (n) => (n / 1048576).toFixed(1);
+      fill.style.width = total ? `${Math.min(99, Math.round((loaded / total) * 100))}%` : '0%';
+      status.textContent = total || loaded
+        ? `Downloading ${mb(loaded)} of about ${Math.max(expectedMB, Math.round(total / 1048576))} MB — ${spec.label}`
+        : `Waiting for ${spec.label}…`;
+    };
+
+    const watchdog = setInterval(() => {
+      const idle = Math.round((Date.now() - lastEvent) / 1000);
+      if (idle >= 25) {
+        status.className = 'msg warn';
+        status.textContent = `Still downloading — nothing new for ${idle} s. This is normal on a slow `
+          + 'connection; if the number stops moving for minutes, cancel and pick a smaller model.';
+      }
+    }, 5000);
+
     try {
       await loadModel(spec, (p) => {
-        if (p.pct != null && p.pct >= last) {
-          last = p.pct;
-          fill.style.width = `${p.pct}%`;
-          status.textContent = `Downloading ${(p.file || 'weights').split('/').pop()} — ${p.pct}%`;
+        lastEvent = Date.now();
+        status.className = 'msg';
+        if (p.file) {
+          const prev = files.get(p.file) || { loaded: 0, total: 0 };
+          // Downloads only ever grow; "done" events with no size reported must not wipe what
+          // earlier events already counted.
+          files.set(p.file, {
+            loaded: Math.max(prev.loaded, p.loaded ?? 0),
+            total: Math.max(prev.total, p.total ?? 0),
+          });
         }
+        paint();
       });
       status.className = 'msg ok';
       status.textContent = `${spec.label} is loaded and stays cached. Switch to Auto and it plays on its own.`;
@@ -567,6 +614,8 @@ function boot() {
       status.className = 'msg err';
       status.textContent = `Could not load ${spec.label}: ${err.message}`;
       meter.hidden = true;
+    } finally {
+      clearInterval(watchdog);
     }
   });
 
