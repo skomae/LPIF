@@ -43,6 +43,17 @@ async def test_earned_saves_and_restore_after_death(testgame, tmp_path):
     assert "Restored slot 'shed'" in obs
     assert fin.summary["deaths"] == 1
     assert session.state.score == 1            # took the key after restoring
+    assert session.state.restores == 1 and fin.summary["restores"] == 1
+
+
+async def test_restore_puts_the_inventory_back_as_it_was_at_the_save(testgame, tmp_path):
+    # Take something, check what we hold, save, put it down, then go back: the STATE must
+    # not still claim the post-save (empty) inventory, which made the agent act on a stale list.
+    cmds = ["open mailbox", "take leaflet", "inventory", "SAVE a", "drop leaflet", "RESTORE a", "look"]
+    session, provider, _ = make(testgame, cmds, tmp_path, max_moves=7)
+    await session.run()
+    assert session.state.inventory == ["a leaflet"]
+    assert "RESTORES: 1" in session.state.render()
 
 
 async def test_blocked_meta_commands(testgame, tmp_path):

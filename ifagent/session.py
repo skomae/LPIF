@@ -390,6 +390,8 @@ class Session:
         self.player_moves += 1
         if cmd.lower() == "restart":
             result = await asyncio.to_thread(self.backend.start)
+            # A restart wipes the world, so whatever we thought we were carrying is gone.
+            self.state.forget_inventory()
             await self._after_turn(None, result, by="player", label="RESTART")
             return
         result = await asyncio.to_thread(self.backend.send, cmd)
@@ -444,7 +446,7 @@ class Session:
             self.emit(Info(f"Save refused: {why}", "warn"))
             return
         snap = await asyncio.to_thread(self.backend.save_state)
-        msg = self.saves.save(slot, (snap, self._state_snapshot()), self.state.room, self.state.score, self.state.moves)
+        msg = self.saves.save(slot, (snap, self.state.snapshot()), self.state.room, self.state.score, self.state.moves)
         self._pending_text.append(f"[ifagent] {msg}")
         self.log.write("save", slot=slot)
         self.emit(Info(msg, "good"))
@@ -457,16 +459,23 @@ class Session:
             self.emit(Info(f"Restore failed: {e.args[0]}", "warn"))
             return
         snap, st = saved.snapshot
-        result = await asyncio.to_thread(self.backend.restore_state, snap)
-        self.state.score, self.state.moves = st["score"], st["moves"]
-        self.state.won, self.state.game_over = False, False
+        try:
+            result = await asyncio.to_thread(self.backend.restore_state, snap)
+        except Exception as e:  # a dead interpreter almost always fails here
+            why = f"the game could not go back to it ({e})"
+            self._pending_text.append(f"[ifagent] Could not restore: {why}")
+            self.emit(Info(f"Restore failed: {why}", "warn"))
+            return
+        self.state.restore_from(st)
+        self.state.restores += 1
+        self.saves.restores_made += 1
         self.log.write("restore", slot=slot)
         self.emit(Info(f"Restored slot {slot!r}.", "good"))
         await self._after_turn(None, result, by="system", label=f"RESTORE {slot}")
         self._pending_text[-1] = f"[ifagent] Restored slot {slot!r}.\n" + self._pending_text[-1]
 
     def _state_snapshot(self) -> dict:
-        return {"score": self.state.score, "moves": self.state.moves}
+        return self.state.snapshot()
 
     # ------------------------------------------------------------------ summary
     def summary(self) -> dict:
@@ -482,6 +491,6 @@ class Session:
             "tokens_in": p.tokens_in, "tokens_out": p.tokens_out, "cache_read": p.cache_read,
             "cache_write": p.cache_write, "cost_usd": round(p.cost, 4), "model_seconds": round(p.seconds, 1),
             "tokens_per_second": round(p.tokens_per_second, 1), "saves": self.saves.saves_made,
-            "restores": self.saves.restores_made, "wall_seconds": round(time.monotonic() - self._t0, 1),
+            "restores": self.state.restores, "wall_seconds": round(time.monotonic() - self._t0, 1),
             "log_dir": str(self.log.dir) if self.log.enabled else None,
         }
