@@ -85,12 +85,13 @@ class SaveBank:
         return f"Saved to slot {slot!r}." + (f" Save tokens left: {self.tokens}." if self.mode == "earned" else "")
 
     def get(self, slot: str) -> Slot:
+        """Look a slot up. Counting the restore is the session's job: it alone knows
+        whether the interpreter actually went back, and a lookup can happen twice."""
         if self.mode == "off":
             raise PermissionError("Saving is turned off for this game.")
         if slot not in self.slots:
             have = ", ".join(self.slots) or "none"
             raise KeyError(f"No save in slot {slot!r}. Slots: {have}.")
-        self.restores_made += 1
         return self.slots[slot]
 
     def describe(self) -> str:

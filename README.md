@@ -93,6 +93,17 @@ restoring is free. It earns a token when the score goes up and for every 5 new r
 That lets it recover from deaths without saving before every move. Typing `SAVE`, `RESTORE`, `UNDO` or `QUIT`
 into the game is blocked; it has to use the save tools. Use `--saves unlimited` or `--saves off` to change this.
 
+A slot holds the interpreter's snapshot plus what ifagent inferred alongside it — score, moves, room,
+inventory, notes, subgoal — so going back does not leave the agent carrying a list of things it no
+longer has. Deaths and restores are lifetime counts and are not rolled back; both, like the score and
+move count, appear in the STATE line and the side panel:
+
+    SCORE: 40 / 350    MOVES: 118    DEATHS: 2    RESTORES: 3
+
+Interpreters with a full object model (jericho's rich build) always re-read inventory from the game.
+The others (`remglk`, `dumb`) only know what the last `INVENTORY` printed, which is why the slot carries
+a copy and the panel says `(unknown until the AI checks)` when there is nothing trustworthy to show.
+
 ## Models
 
 `ifagent/models.toml` holds presets: servers (where to connect) and models (settings and prices).
