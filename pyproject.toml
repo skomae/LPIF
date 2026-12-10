@@ -1,0 +1,31 @@
+[project]
+name = "ifagent"
+version = "0.1.0"
+description = "Watch an AI play interactive fiction (Zork, Adventure, Inform games) in your terminal"
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic>=2.0",
+    "httpx2>=2.0",
+    "textual>=1.0",
+]
+
+[project.optional-dependencies]
+jericho = ["jericho>=3.0"]
+dev = ["pytest", "pytest-asyncio"]
+
+[project.scripts]
+ifagent = "ifagent.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["ifagent*"]
+
+[tool.setuptools.package-data]
+ifagent = ["models.toml"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+filterwarnings = ["ignore::UserWarning:jericho"]

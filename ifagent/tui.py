@@ -1,0 +1,261 @@
+"""Textual terminal UI: game on the left, the AI's thinking in the middle, shared state on the right."""
+
+from __future__ import annotations
+
+from rich.console import Group
+from rich.markup import escape
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.css.query import NoMatches
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.widgets import Footer, Header, Input, RichLog, Static
+
+from .session import (AgentAction, AgentText, AgentThinking, Finished, GameText, Info, ModeChanged, Session,
+                      StateChanged, TurnStarted, UsageUpdate)
+
+HELP = """\
+[b]Typing[/b]
+  text            advice for the AI (in manual mode: a game command)
+  > open door     type a command into the game yourself (any mode)
+  :goal TEXT      give the AI a new goal
+  :mode auto|step|manual|pause
+  :notes TEXT     replace the AI's notes
+  :quit           stop and exit
+[b]Step mode[/b] (the AI proposes, you decide)
+  Enter / y       run the proposed move
+  e COMMAND       run your edited command instead
+  n [why]         reject it (the AI sees why)
+[b]Keys[/b]  F2 auto · F3 step · F4 manual · F5 pause/resume · F1 help · Ctrl+Q quit"""
+
+LEVEL_STYLE = {"info": "cyan", "warn": "yellow", "error": "bold red", "good": "green"}
+
+
+class IFAgentApp(App):
+    CSS = """
+    #panes { height: 1fr; }
+    #game-col { width: 2fr; }
+    #think-col { width: 1.4fr; }
+    #state-col { width: 1fr; min-width: 30; }
+    .pane-title { height: 1; background: $boost; color: $text-muted; padding: 0 1; }
+    #game { border: none; padding: 0 1; }
+    #thinking { padding: 0 1; color: $text-muted; height: 1fr; }
+    #live { padding: 0 1; color: $text-muted; height: auto; max-height: 12; }
+    #state { padding: 0 1; }
+    #status { height: 1; background: $panel; padding: 0 1; }
+    #status.pending { background: $warning 40%; }
+    #input { dock: bottom; }
+    """
+    BINDINGS = [
+        Binding("f1", "help", "Help"),
+        Binding("f2", "mode('auto')", "Auto"),
+        Binding("f3", "mode('step')", "Step"),
+        Binding("f4", "mode('manual')", "Manual"),
+        Binding("f5", "toggle_pause", "Pause"),
+        Binding("ctrl+l", "clear_thinking", "Clear thoughts"),
+        Binding("ctrl+q", "quit", "Quit", priority=True),
+    ]
+
+    def __init__(self, session: Session):
+        super().__init__()
+        self.session = session
+        self._mode_before_pause = "auto"
+        self._live = ""          # the thinking paragraph still being streamed
+        session.subscribe(self.on_session_event)
+
+    # ------------------------------------------------------------------ layout
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=False)
+        with Horizontal(id="panes"):
+            with Vertical(id="game-col"):
+                yield Static("GAME", classes="pane-title")
+                yield RichLog(id="game", wrap=True, markup=True, auto_scroll=True, min_width=20)
+            with Vertical(id="think-col"):
+                yield Static("AI THINKING", classes="pane-title")
+                yield RichLog(id="thinking", wrap=True, auto_scroll=True, min_width=20)
+                yield Static(id="live")
+            with Vertical(id="state-col"):
+                yield Static("STATE (the AI sees this too)", classes="pane-title")
+                with VerticalScroll():
+                    yield Static(id="state")
+        yield Static(id="status")
+        yield Input(id="input", placeholder="Advice for the AI, '> command' for the game, :help")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        cfg = self.session.provider.cfg
+        self.title = f"ifagent · {self.session.game_name}"
+        self.sub_title = f"{cfg.name} ({cfg.server}:{cfg.model}) · saves: {self.session.saves.mode}"
+        self.query_one("#input", Input).focus()
+        self._refresh_state()
+        self._refresh_status()
+        self.run_worker(self.session.run(), exclusive=True, name="session")
+
+    # ------------------------------------------------------------------ session events
+    def on_session_event(self, ev) -> None:
+        try:
+            self._handle_event(ev)
+        except NoMatches:   # the app is shutting down; widgets are gone
+            pass
+
+    def _handle_event(self, ev) -> None:
+        game = self.query_one("#game", RichLog)
+        think = self.query_one("#thinking", RichLog)
+        if isinstance(ev, AgentThinking | AgentText):
+            self._stream_thought(ev.text, think)
+            return
+        self._flush_thought(think)
+        if isinstance(ev, TurnStarted):
+            think.write(Text(f"── turn {ev.turn} ──", style="dim"))
+        elif isinstance(ev, GameText):
+            if ev.command:
+                who = "" if ev.by == "agent" else f" [dim]({ev.by})[/]"
+                game.write(Text.from_markup(f"[bold yellow]> {escape(ev.command)}[/]{who}"))
+            game.write(Text(ev.text))
+            game.write("")
+        elif isinstance(ev, AgentAction):
+            a = ev.action
+            what = a.command if a.kind == "command" else f"{a.kind.upper()} {a.slot}"
+            think.write(Text.assemble(("▶ ", "bold"), (what, "bold yellow"),
+                                      (f"   {a.intent}" if a.intent else "", "italic")))
+            think.write("")
+            if ev.pending:
+                self.notify(f"Proposed: {what}. Enter = run · e CMD = edit · n WHY = reject", timeout=4)
+        elif isinstance(ev, Info):
+            style = LEVEL_STYLE.get(ev.level, "cyan")
+            game.write(Text.from_markup(f"[{style}]• {escape(ev.text)}[/]"))
+        elif isinstance(ev, Finished):
+            s = ev.summary
+            game.write(Text.from_markup(
+                f"\n[bold]Finished: {escape(ev.reason)}[/] · score {s['score']}"
+                f"{'/' + str(s['max_score']) if s.get('max_score') else ''} · rooms {s['rooms']} · "
+                f"moves {s['agent_moves']} · ${s['cost_usd']:.4f}"
+                + (f"\n[dim]Log: {escape(s['log_dir'])}[/]" if s.get("log_dir") else "")
+                + "\n[dim]Ctrl+Q to quit.[/]"))
+        elif isinstance(ev, ModeChanged):
+            self.query_one("#input", Input).placeholder = (
+                "Game command (manual mode) · :mode auto to hand back" if ev.mode == "manual"
+                else "Advice for the AI, '> command' for the game, :help")
+        if isinstance(ev, (StateChanged, GameText, Info)):
+            self._refresh_state()
+        self._refresh_status()
+
+    def _stream_thought(self, piece: str, think: RichLog) -> None:
+        self._live += piece
+        if "\n" in self._live:
+            done, self._live = self._live.rsplit("\n", 1)
+            for line in done.split("\n"):
+                think.write(Text(line))
+        self.query_one("#live", Static).update(Text(self._live))
+
+    def _flush_thought(self, think: RichLog) -> None:
+        if self._live:
+            think.write(Text(self._live))
+            self._live = ""
+            self.query_one("#live", Static).update("")
+
+    def _refresh_state(self) -> None:
+        s = self.session.state
+        score = "?" if s.score is None else str(s.score)
+        if s.max_score:
+            score += f"/{s.max_score}"
+        head = Text.from_markup(
+            f"[b]Goal[/b] {escape(s.goal)}\n"
+            f"[b]Subgoal[/b] {escape(s.subgoal or '—')}\n\n"
+            f"[b]Room[/b] [yellow]{escape(s.room or '?')}[/]\n"
+            f"[b]Score[/b] {score}   [b]Moves[/b] {s.moves}   [b]Deaths[/b] {s.deaths}\n")
+        inv = Text.from_markup("[b]Inventory[/b]\n" + (
+            "\n".join(f"  • {escape(i)}" for i in s.inventory) if s.inventory
+            else ("  (empty)" if s.inventory_from_game else "  (unknown until the AI checks)")) + "\n")
+        here = Text.from_markup("[b]Here[/b] " + escape(", ".join(s.objects_here)) + "\n") if s.objects_here else Text("")
+        rooms = s.automap.render(s.room) or "  (nothing yet)"
+        mp = Text.from_markup(f"\n[b]Map[/b] ({len(s.automap.rooms)} rooms)\n") + Text(rooms + "\n")
+        notes = Text.from_markup("\n[b]AI notes[/b]\n") + Text((s.notes.strip() or "(empty)") + "\n")
+        saves = Text.from_markup("\n[b]Saves[/b]\n") + Text(self.session.saves.describe().removeprefix("SAVES: "))
+        self.query_one("#state", Static).update(Group(head, inv, here, mp, notes, saves))
+
+    def _refresh_status(self) -> None:
+        st = self.session.provider.stats
+        mode = self.session.mode.upper()
+        pending = self.session.awaiting_approval
+        bits = [f"[b]{mode}[/b]", f"moves {self.session.agent_moves}/{self.session.cfg.max_moves}",
+                f"calls {st.calls}", f"tokens {st.tokens_in:,}→{st.tokens_out:,}"]
+        if st.cache_read:
+            bits.append(f"cached {st.cache_read:,}")
+        bits.append(f"${st.cost:.3f}" if st.cost else (f"{st.tokens_per_second:.1f} tok/s" if st.seconds else "$0"))
+        if st.protocol:
+            bits.append(f"format {st.protocol}")
+        if pending:
+            bits.append("[b]waiting for you: Enter = run · e CMD = edit · n WHY = reject[/b]")
+        status = self.query_one("#status", Static)
+        status.update(" · ".join(bits))
+        status.set_class(pending, "pending")
+
+    # ------------------------------------------------------------------ input
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        text = event.value.strip()
+        event.input.value = ""
+        s = self.session
+        if s.awaiting_approval:
+            low = text.lower()
+            if text == "" or low in ("y", "yes", "ok"):
+                s.approve()
+                return
+            if low.startswith("e ") or low.startswith(":edit "):
+                s.approve(text.split(" ", 1)[1].strip())
+                return
+            if low in ("n", "no") or low.startswith(("n ", "no ")):
+                s.reject(text.split(" ", 1)[1].strip() if " " in text else "")
+                return
+        if not text:
+            return
+        if text.startswith(">"):
+            s.player_command(text[1:].strip())
+        elif text.startswith(":"):
+            self._colon_command(text[1:])
+        elif s.mode == "manual":
+            s.player_command(text)
+        else:
+            s.say(text)
+
+    def _colon_command(self, line: str) -> None:
+        cmd, _, arg = line.strip().partition(" ")
+        cmd, arg = cmd.lower(), arg.strip()
+        s = self.session
+        if cmd == "goal" and arg:
+            s.set_goal(arg)
+        elif cmd == "mode" and arg in ("auto", "step", "manual", "pause"):
+            self.action_mode(arg)
+        elif cmd == "notes":
+            s.state.notes = arg
+            s.say(f"I replaced your notes with: {arg}" if arg else "I cleared your notes.")
+            self._refresh_state()
+        elif cmd in ("quit", "q", "exit"):
+            self.action_quit()
+        elif cmd == "help":
+            self.action_help()
+        else:
+            self.notify(f"Unknown command :{cmd}. Type :help.", severity="warning")
+
+    # ------------------------------------------------------------------ actions
+    def action_mode(self, mode: str) -> None:
+        self.session.set_mode(mode)
+        self.notify(f"Mode: {mode}")
+
+    def action_toggle_pause(self) -> None:
+        if self.session.mode == "pause":
+            self.action_mode(self._mode_before_pause)
+        else:
+            self._mode_before_pause = self.session.mode
+            self.action_mode("pause")
+
+    def action_clear_thinking(self) -> None:
+        self.query_one("#thinking", RichLog).clear()
+
+    def action_help(self) -> None:
+        self.query_one("#game", RichLog).write(Text.from_markup(HELP))
+
+    async def action_quit(self) -> None:
+        self.session.stop("quit")
+        await self.session.provider.aclose()
+        self.exit()
