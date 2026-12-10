@@ -4,7 +4,7 @@ Watch an AI play classic interactive fiction in your terminal: Zork, Colossal Ca
 Inform games and more. You see the game, the AI's thinking, and the same game state the AI sees.
 You can give it a goal, send it advice, approve its moves one at a time, or take over the keyboard.
 
-It works with Claude and with local models (Ollama, LM Studio, llama.cpp, vLLM, MLX, Jan and any
+It works with Claude and with local models (Ollama, oMLX, LM Studio, llama.cpp, vLLM, MLX, Jan and any
 other OpenAI-compatible server), and it has a benchmark mode for comparing models on the same games.
 
 ```
@@ -47,6 +47,7 @@ With a local model:
 ollama pull qwen3:14b
 ifagent play games/advent.z5 --model ollama:qwen3:14b
 ifagent play games/advent.z5 --model lmstudio:google/gemma-3-27b
+ifagent play games/advent.z5 --model omlx:MODEL-NAME      # oMLX on port 8000
 ifagent models --check          # what your local servers have loaded
 ```
 
