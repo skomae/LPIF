@@ -59,8 +59,64 @@ export const PROVIDERS = {
 
 export function providerConfig(settings) {
   const p = PROVIDERS[settings.provider] || PROVIDERS.openai;
-  const base = (settings.baseUrl || p.base || '').replace(/\/+$/, '');
+  const base = normalizeBase(settings.baseUrl || p.base || '', p.kind);
   return { ...p, id: settings.provider, base, key: settings.apiKey || '', model: settings.model || '', temperature: settings.temperature ?? 0.7 };
+}
+
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** Repair what people actually type: no scheme, odd capitalisation, a missing /v1. */
+export function normalizeBase(raw, kind) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    const host = s.split('/')[0].split(':')[0];
+    const localish = LOCAL_HOSTS.has(host) || /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+    s = (localish ? 'http://' : 'https://') + s;
+  }
+  try {
+    const u = new URL(s);
+    // Only when no path was given: some servers do not use /v1 and must not be "helped".
+    if (kind === 'openai' && (u.pathname === '' || u.pathname === '/')) u.pathname = '/v1';
+    return u.toString().replace(/\/+$/, '');
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
+}
+
+/** Why the browser will refuse this URL before it sends anything. */
+export function blockedReason(base) {
+  if (!base) return null;
+  let u;
+  try {
+    u = new URL(base, location.href);
+  } catch {
+    return null;
+  }
+  const local = LOCAL_HOSTS.has(u.hostname) || u.hostname.endsWith('.local');
+  if (location.protocol === 'https:' && u.protocol === 'http:' && !local) {
+    return `This page is served over HTTPS and ${u.origin} is plain HTTP, so the browser blocks the call as mixed content — nothing is sent and the server never sees it. Serve the model over HTTPS (a proxy on this domain works), or open this app over http on a network you trust.`;
+  }
+  return null;
+}
+
+/** Every network call goes through here so a blocked or unreachable endpoint says why. */
+async function request(url, opts) {
+  const blocked = blockedReason(url);
+  if (blocked) throw new Error(blocked);
+  let origin = url;
+  try {
+    origin = new URL(url, location.href).origin;
+  } catch { /* keep the raw string */ }
+  try {
+    return await fetch(url, opts);
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    const why = err && err.message && err.message !== 'Load failed' && err.message !== 'Failed to fetch'
+      ? err.message
+      : 'no response (offline, wrong address, or the server refused the connection)';
+    throw new Error(`Could not reach ${origin}: ${why}`);
+  }
 }
 
 function authHeaders(p) {
@@ -112,20 +168,20 @@ async function readSSE(res, onData) {
 
 export async function listModels(p, signal) {
   if (p.kind === 'anthropic') {
-    const res = await fetch(`${p.base}/models?limit=100`, { headers: authHeaders(p), signal });
+    const res = await request(`${p.base}/models?limit=100`, { headers: authHeaders(p), signal });
     if (!res.ok) throw fail(res, await res.text());
     const j = await res.json();
     return (j.data || []).map((m) => m.id);
   }
   if (p.kind === 'google') {
-    const res = await fetch(`${p.base}/models?key=${encodeURIComponent(p.key)}`, { signal });
+    const res = await request(`${p.base}/models?key=${encodeURIComponent(p.key)}`, { signal });
     if (!res.ok) throw fail(res, await res.text());
     const j = await res.json();
     return (j.models || [])
       .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map((m) => m.name.replace(/^models\//, ''));
   }
-  const res = await fetch(`${p.base}/models`, { headers: authHeaders(p), signal });
+  const res = await request(`${p.base}/models`, { headers: authHeaders(p), signal });
   if (!res.ok) throw fail(res, await res.text());
   const j = await res.json();
   return (j.data || j.models || []).map((m) => m.id || m.name).filter(Boolean);
@@ -152,7 +208,7 @@ async function chatOpenAI(p, { system, messages, onDelta, signal, maxTokens }) {
     messages: [{ role: 'system', content: system }, ...messages],
   });
 
-  const post = (body) => fetch(`${p.base}/chat/completions`, {
+  const post = (body) => request(`${p.base}/chat/completions`, {
     method: 'POST', headers: authHeaders(p), body: JSON.stringify(body), signal,
   });
 
@@ -188,7 +244,7 @@ async function chatAnthropic(p, { system, messages, onDelta, signal, maxTokens }
     stream: true,
     messages,
   };
-  const res = await fetch(`${p.base}/messages`, {
+  const res = await request(`${p.base}/messages`, {
     method: 'POST', headers: authHeaders(p), body: JSON.stringify(body), signal,
   });
   if (!res.ok) throw fail(res, await res.text());
@@ -216,7 +272,7 @@ async function chatGoogle(p, { system, messages, onDelta, signal, maxTokens }) {
     generationConfig: { temperature: p.temperature, maxOutputTokens: maxTokens },
   };
   const url = `${p.base}/models/${encodeURIComponent(p.model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(p.key)}`;
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
+  const res = await request(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });
   if (!res.ok) throw fail(res, await res.text());
 
   let text = '';
