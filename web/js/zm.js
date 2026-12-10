@@ -1,0 +1,218 @@
+// Z-machine session: an I/O adapter whose readLine() promise is what turns the
+// VM into something an agent can drive a turn at a time.
+//
+// The engine is `zmachine` (MIT, zero deps) — a prebuilt self-contained ESM
+// bundle, so there is no build step in this app.
+
+import { ZMachine } from '../vendor/zmachine/zmachine.esm.min.js';
+
+const SAVE_PREFIX = 'lpif.save.';
+
+function b64FromBytes(bytes) {
+  let s = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(s);
+}
+
+function bytesFromB64(b64) {
+  const raw = atob(b64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+  return out;
+}
+
+/**
+ * The adapter. Everything the Z-machine asks for lands here; the session below
+ * decides when to feed it and reads the text it produced.
+ */
+class BrowserIO {
+  constructor(session) {
+    this.s = session;
+    this.buffer = '';
+    this.upper = '';
+    this.currentWindow = 0;
+    this.version = 3;
+    this.quitFlag = false;
+    this.status = null;
+    this.bufferMode = true;
+    this.style = 0;
+    this.cursor = { line: 1, column: 1 };
+  }
+
+  initialize(version) { this.version = version; this.currentWindow = 0; }
+
+  print(text) {
+    if (this.currentWindow === 0) {
+      this.buffer += text;
+      this.s.onOutput(text);
+    } else {
+      this.upper += text;
+      this.s.onUpper?.(this.upper);
+    }
+  }
+  printLine(text) { this.print(text + '\n'); }
+  newLine() { this.print('\n'); }
+
+  /** Called by the VM when it wants a command: this is a turn boundary. */
+  readLine(maxLength) {
+    return new Promise((resolve) => {
+      this.s._onTurnEnd();                    // hand over the finished turn's text
+      this.s._lineResolve = (value) => {
+        const text = String(value ?? '');
+        resolve({ text: text.slice(0, Math.max(0, maxLength || 255)), terminator: 13 });
+      };
+    });
+  }
+
+  /** Single-key prompts ("press SPACE", menus). Enter, throttled for polled reads. */
+  async readChar(timeout) {
+    if (timeout && timeout > 0) {
+      await new Promise((r) => setTimeout(r, 15));
+      return 0;
+    }
+    return 13;
+  }
+
+  setWindow(n) { this.currentWindow = n; }
+  splitWindow(lines) { if (lines > 0) this.upper = ''; }
+  eraseWindow(n) {
+    if (n === -1) { this.buffer = ''; this.upper = ''; this.currentWindow = 0; }
+    else if (n === -2) { this.buffer = ''; this.upper = ''; }
+    else if (n === 0) this.buffer = '';
+    else if (n === 1) this.upper = '';
+  }
+  eraseLine() { /* cosmetic only */ }
+  setCursor(line, column) { this.cursor = { line, column }; }
+  getCursor() { return { ...this.cursor }; }
+  setTextStyle(style) { this.style = style; }
+  setBufferMode(mode) { this.bufferMode = mode; }
+  getBufferMode() { return this.bufferMode; }
+  setForegroundColor() {}
+  setBackgroundColor() {}
+  setOutputStream() {}
+  setInputStream() {}
+  soundEffect() {}
+  verify() { return true; }
+
+  showStatusLine(location, score, turns, isTime) {
+    this.status = { location, score, turns, isTime };
+    this.s.onStatus?.(this.status);
+  }
+
+  quit() { this.quitFlag = true; this.s.onQuit?.(); }
+  restart() { this.s.onRestart?.(); }
+
+  async save(bytes) {
+    try {
+      localStorage.setItem(SAVE_PREFIX + this.s.gameId, b64FromBytes(bytes));
+      return true;
+    } catch { return false; }
+  }
+
+  async restore() {
+    const raw = localStorage.getItem(SAVE_PREFIX + this.s.gameId);
+    return raw ? bytesFromB64(raw) : null;
+  }
+}
+
+export class Game {
+  constructor({ onOutput, onStatus, onQuit, onRestart, onError } = {}) {
+    this.onOutput = onOutput || (() => {});
+    this.onStatus = onStatus || (() => {});
+    this.onQuit = onQuit || (() => {});
+    this.onRestart = onRestart || (() => {});
+    this.onError = onError || (() => {});
+
+    this.bytes = null;
+    this.gameId = null;
+    this.zm = null;
+    this.io = null;
+
+    this.turns = [];      // finished turns nobody has consumed yet
+    this.waiters = [];    // resolvers waiting for the next finished turn
+    this._lineResolve = null;
+    this.waiting = false; // true when the VM is blocked asking for a command
+    this.finished = false;
+  }
+
+  get version() { return this.zm?.version ?? null; }
+
+  async load(bytes, { id, name }) {
+    this.bytes = bytes;
+    this.gameId = id || 'adhoc';
+    this.gameName = name || id || 'game';
+    this.turns = [];
+    this.waiters = [];
+    this._lineResolve = null;
+    this.waiting = false;
+    this.finished = false;
+
+    this.io = new BrowserIO(this);
+    this.zm = ZMachine.load(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), this.io);
+    this.io.initialize(this.zm.version);
+
+    // run() only returns when the game quits or halts; it blocks on readLine.
+    this.zm.run().then(() => {
+      this.finished = true;
+      this._flushWaiters('');
+    }).catch((err) => {
+      this.finished = true;
+      this.onError(err);
+      this._flushWaiters('');
+    });
+
+    return this.takeTurn();   // the opening screen is the first turn's output
+  }
+
+  _flushWaiters(text) {
+    const w = this.waiters; this.waiters = [];
+    for (const r of w) r(text);
+  }
+
+  /** Called by the adapter at every input request: the turn is complete. */
+  _onTurnEnd() {
+    const text = this.io.buffer;
+    this.io.buffer = '';
+    this.waiting = true;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(text);
+    else this.turns.push(text);
+  }
+
+  /** Resolve when a turn finishes; returns its text. */
+  takeTurn() {
+    if (this.turns.length) return Promise.resolve(this.turns.shift());
+    if (this.finished) return Promise.resolve('');
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  /** Feed one command to the game and return the text it produced. */
+  async send(command) {
+    if (this.finished) throw new Error('The game has ended. Restart it to keep playing.');
+    if (!this._lineResolve) {
+      // VM is between turns (rare); give it a moment to ask for input.
+      const started = Date.now();
+      while (!this._lineResolve && !this.finished && Date.now() - started < 4000) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      if (!this._lineResolve) throw new Error('The game is not accepting input right now.');
+    }
+    const resolve = this._lineResolve;
+    this._lineResolve = null;
+    this.waiting = false;
+    resolve(command);
+    return this.takeTurn();
+  }
+
+  async restart() {
+    if (!this.bytes) throw new Error('No game loaded');
+    return this.load(this.bytes, { id: this.gameId, name: this.gameName });
+  }
+
+  get canRestore() {
+    return !!localStorage.getItem(SAVE_PREFIX + this.gameId);
+  }
+}

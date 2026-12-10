@@ -1,0 +1,471 @@
+// The agent: builds the prompt, asks the model for one move, parses it, and
+// enforces the cool-down between actions. Mirrors ifagent/prompts.py and
+// session.py so behaviour matches the terminal app.
+
+import { chat, providerConfig } from './providers.js';
+
+export const DEFAULT_GOAL =
+  'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
+
+export const MODES = ['auto', 'step', 'manual', 'pause'];
+
+// Meta-commands the player should use the UI for. SAVE/RESTORE/UNDO are allowed:
+// this build routes them to browser storage, so the game handles them itself.
+const BLOCKED = new Set(['quit', 'q', 'script', 'unscript', 'transcript', 'noscript']);
+
+export function systemPrompt({ game, goal }) {
+  return `You are playing a classic interactive fiction (text adventure) game called "${game}". You type
+commands, the game answers in text. A person is watching you play and may send you advice or a new
+goal; their messages are marked "Player says". Treat them as helpful suggestions from a friend.
+
+# Your goal
+${goal || DEFAULT_GOAL}
+
+# What you get each turn
+The game's latest output, then a STATE block that the watcher also sees: room, score, moves, the
+rooms you have mapped, your notes, and your subgoal. Facts in STATE come from the game itself.
+
+# How to play well
+- Use short, standard commands: n/s/e/w/ne/nw/se/sw/u/d, in/out, look, examine X, take X, drop X,
+  open X, read X, put X in Y, unlock X with Y, inventory, wait. One command per turn.
+- Read descriptions closely and examine anything unusual; puzzles are usually hinted in the text.
+- Try exits the room description mentions; keep track of where they lead.
+- When the game says it doesn't understand, rephrase with simpler words instead of repeating.
+- Don't repeat an action that didn't work unless something has changed.
+- Keep NOTES short and useful: unsolved puzzles, locked doors and what might open them, items
+  seen but left behind, dangers. Update them when you learn something; they are your long-term
+  memory, because older turns may drop out of what you can see.
+- Set a SUBGOAL when you start working toward something specific.
+- The game's own SAVE, RESTORE and UNDO work here.
+
+# How to answer
+Reply with ONE JSON object and nothing else:
+{"command": "<the command to type>", "why": "<one or two sentences of reasoning>",
+ "notes": "<your updated notes>", "subgoal": "<current subgoal or empty>"}
+No code fences, no prose around it.`;
+}
+
+export function observation({ gameText, stateText, playerMessages, warnings }) {
+  const parts = [`GAME OUTPUT:\n${(gameText || '').trim() || '(no output)'}`];
+  for (const m of playerMessages) parts.push(`Player says: ${m}`);
+  for (const w of warnings) parts.push(`NOTE: ${w}`);
+  parts.push(`STATE:\n${stateText}`);
+  return parts.join('\n\n');
+}
+
+/** Pull the first JSON object out of a model reply, tolerating fencing and prose. */
+export function parseAction(reply) {
+  if (!reply || !reply.trim()) return { error: 'empty reply' };
+  let text = reply.trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+
+  const tryParse = (s) => {
+    try { return JSON.parse(s); } catch { return null; }
+  };
+
+  let obj = tryParse(text);
+  if (!obj) {
+    // Find the outermost {...} and try that.
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) obj = tryParse(text.slice(start, end + 1));
+  }
+
+  if (obj && typeof obj === 'object') {
+    const command = String(obj.command ?? obj.cmd ?? obj.action ?? '').trim();
+    if (!command) return { error: 'no command in reply', notes: obj.notes, subgoal: obj.subgoal };
+    return {
+      command,
+      why: String(obj.why ?? obj.reason ?? '').trim(),
+      notes: obj.notes === undefined || obj.notes === null ? null : String(obj.notes),
+      subgoal: obj.subgoal === undefined || obj.subgoal === null ? null : String(obj.subgoal),
+    };
+  }
+
+  // Fallback: a bare command line, e.g. the model just wrote "take lamp".
+  const line = text.split('\n').map((l) => l.trim()).filter(Boolean).pop() || '';
+  const cleaned = line.replace(/^[>*\-\s]+/, '').replace(/^["'`]|["'`]$/g, '').trim();
+  if (cleaned && cleaned.length <= 80 && /^[a-z0-9]/.test(cleaned.toLowerCase())) {
+    return { command: cleaned, why: '', notes: null, subgoal: null, fallback: true };
+  }
+  return { error: 'could not parse a command' };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * V5+ games never call showStatusLine, so the room has to come from the text.
+ * Inform prints the room name as the first line, followed by its description:
+ * short, no sentence punctuation. "Taken." or a full sentence is not a room.
+ */
+export function guessRoom(text) {
+  const lines = String(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  for (const line of lines.slice(0, 3)) {
+    if (line.length < 2 || line.length > 48) continue;
+    if (/[.!?:]$/.test(line)) continue;      // a sentence, a list header, or a prompt
+    if (!/[a-z]/i.test(line)) continue;
+    if (/^[>\-*]/.test(line)) continue;
+    return line;
+  }
+  return null;
+}
+
+export class Agent {
+  constructor({ game, gameName, settings, hooks }) {
+    this.game = game;
+    this.gameName = gameName;
+    this.settings = settings;
+    this.h = hooks || {};
+
+    this.mode = settings.mode || 'auto';
+    this.goal = settings.goal || DEFAULT_GOAL;
+    this.notes = '';
+    this.subgoal = '';
+    this.rooms = [];
+    this.score = null;
+    this.maxScore = null;
+    this.moves = 0;
+    this.turns = 0;
+    this.agentMoves = 0;
+    this.playerMoves = 0;
+    this.deaths = 0;
+
+    this.history = [];
+    this.pendingText = [];
+    this.playerMessages = [];
+    this.warnings = [];
+    this.recent = [];
+    this.lastProgressMove = 0;
+    this.protocolFailures = 0;
+    this.consecutiveFailures = 0;
+
+    this.running = false;
+    this.finished = false;
+    this.abort = null;
+    this.decision = null;     // { resolve } while awaiting approval in step mode
+    this.wake = null;
+    this.lastActionAt = 0;
+    this.finishReason = null;
+    this.startedAt = Date.now();
+    this.usage = { in: 0, out: 0, calls: 0 };
+  }
+
+  // ---------------------------------------------------------------- controls
+  setMode(mode) {
+    if (!MODES.includes(mode)) return;
+    this.mode = mode;
+    this.h.onMode?.(mode);
+    if (mode !== 'step' && this.decision) {
+      const d = this.decision; this.decision = null;
+      d.resolve({ approve: true });
+    }
+    this.kick();
+  }
+
+  setGoal(goal) {
+    this.goal = goal.trim();
+    this.h.onInfo?.({ level: 'info', text: `New goal: ${this.goal}` });
+    this.h.onState?.(this.stateView());
+    this.kick();
+  }
+
+  advise(text) {
+    const t = text.trim();
+    if (!t) return;
+    this.playerMessages.push(t);
+    this.h.onInfo?.({ level: 'info', text: `You → agent: ${t}` });
+    this.kick();
+  }
+
+  approve(command) {
+    if (!this.decision) return;
+    const d = this.decision; this.decision = null;
+    d.resolve({ approve: true, command: command || null });
+    this.h.onProposal?.(null);
+  }
+
+  reject(note = '') {
+    if (!this.decision) return;
+    const d = this.decision; this.decision = null;
+    d.resolve({ approve: false, note });
+    this.h.onProposal?.(null);
+  }
+
+  stop(reason = 'stopped') {
+    this.finishReason = reason;
+    this.running = false;
+    if (this.abort) this.abort.abort();
+    if (this.decision) {
+      const d = this.decision; this.decision = null;
+      d.resolve({ approve: false, note: 'stopping' });
+      this.h.onProposal?.(null);
+    }
+    this.kick();
+  }
+
+  kick() { if (this.wake) this.wake(); }
+
+  // ---------------------------------------------------------------- state
+  stateView() {
+    return {
+      goal: this.goal, notes: this.notes, subgoal: this.subgoal,
+      rooms: [...this.rooms], score: this.score, moves: this.moves,
+      turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
+    };
+  }
+
+  stateText() {
+    const map = this.rooms.length ? this.rooms.join(', ') : '(nothing mapped yet)';
+    return [
+      `ROOM: ${this.room || 'unknown'}`,
+      `SCORE: ${this.score ?? '?'}${this.maxScore ? ` / ${this.maxScore}` : ''}   MOVES: ${this.moves}`,
+      `MAP: ${map}`,
+      `SUBGOAL: ${this.subgoal || '(none)'}`,
+      `NOTES: ${this.notes || '(empty)'}`,
+    ].join('\n');
+  }
+
+  // ---------------------------------------------------------------- main loop
+  async run() {
+    if (this.running) return;
+    this.running = true;
+    this.finished = false;
+    this.system = systemPrompt({ game: this.gameName, goal: this.goal });
+
+    try {
+      while (this.running) {
+        if (this.mode === 'pause' || this.mode === 'manual') {
+          await new Promise((resolve) => { this.wake = resolve; });
+          this.wake = null;
+          continue;
+        }
+        if ((this.agentMoves >= (this.settings.maxMoves || 200))) {
+          this.finishReason = `move limit (${this.settings.maxMoves})`;
+          break;
+        }
+        await this.agentTurn();
+      }
+    } catch (err) {
+      this.finishReason = `error: ${err.message}`;
+      this.h.onInfo?.({ level: 'error', text: `Stopped: ${err.message}` });
+    } finally {
+      this.running = false;
+      this.finished = true;
+      this.h.onFinished?.(this.summary());
+    }
+  }
+
+  summary() {
+    return {
+      game: this.gameName, finish: this.finishReason || 'stopped',
+      score: this.score, max: this.maxScore, rooms: this.rooms.length,
+      agentMoves: this.agentMoves, playerMoves: this.playerMoves, turns: this.turns,
+      modelCalls: this.usage.calls, tokensIn: this.usage.in, tokensOut: this.usage.out,
+      protocolFailures: this.protocolFailures,
+      seconds: Math.round((Date.now() - this.startedAt) / 1000),
+    };
+  }
+
+  async agentTurn() {
+    const obs = observation({
+      gameText: this.pendingText.join('\n\n'),
+      stateText: this.stateText(),
+      playerMessages: this.playerMessages,
+      warnings: this.warnings,
+    });
+    this.pendingText = [];
+    this.playerMessages = [];
+    this.warnings = [];
+
+    this.turns++;
+    this.h.onTurn?.(this.turns);
+
+    const action = await this.askModel(obs);
+    if (!this.running) return;
+
+    if (action.error) {
+      this.consecutiveFailures++;
+      this.protocolFailures++;
+      this.h.onInfo?.({ level: 'error', text: `Could not use that reply: ${action.error}` });
+      this.pendingText.push(`(Your previous turn could not be used: ${action.error}. Please continue.)`);
+      if (this.consecutiveFailures >= 3) {
+        this.finishReason = `error: ${action.error}`;
+        this.stop(this.finishReason);
+      }
+      return;
+    }
+    this.consecutiveFailures = 0;
+
+    if (action.notes !== null && action.notes !== undefined) this.notes = action.notes;
+    if (action.subgoal !== null && action.subgoal !== undefined) this.subgoal = action.subgoal;
+    this.h.onState?.(this.stateView());
+
+    this.h.onAction?.({ command: action.command, why: action.why, turn: this.turns });
+
+    let command = action.command;
+    if (this.mode === 'step') {
+      const decision = await new Promise((resolve) => {
+        this.decision = { resolve };
+        this.h.onProposal?.({ command, why: action.why });
+      });
+      if (!this.running) return;
+      if (!decision.approve) {
+        const msg = `The player did not let you do '${command}'.` +
+          (decision.note ? ` They said: ${decision.note}` : '');
+        this.pendingText.push(msg);
+        this.h.onInfo?.({ level: 'warn', text: 'Move rejected.' });
+        return;
+      }
+      if (decision.command && decision.command !== command) {
+        this.pendingText.push(`(The player changed your command '${command}' to '${decision.command}'.)`);
+        command = decision.command;
+      }
+    }
+
+    await this.execute(command);
+  }
+
+  async askModel(obs) {
+    this.history.push({ role: 'user', content: obs });
+    // Keep the transcript bounded; the STATE block carries the long memory.
+    const trimmed = this.history.slice(-24);
+
+    this.h.onThinkingStart?.();
+    let reply = '';
+    this.abort = new AbortController();
+    try {
+      const out = await chat(providerConfig(this.settings), {
+        system: this.system,
+        messages: trimmed,
+        signal: this.abort.signal,
+        onDelta: (piece) => {
+          reply += piece;
+          this.h.onThinkingDelta?.(piece);
+        },
+      });
+      this.usage.calls++;
+      this.usage.in += out.usage.in || 0;
+      this.usage.out += out.usage.out || 0;
+      this.h.onUsage?.(this.usage);
+      if (!reply) reply = out.text || '';
+      if (!reply) return { error: 'the model returned nothing' };
+      this.history.push({ role: 'assistant', content: reply });
+      return parseAction(reply);
+    } catch (err) {
+      if (err.name === 'AbortError') return { error: 'aborted' };
+      return { error: err.message };
+    } finally {
+      this.abort = null;
+    }
+  }
+
+  async execute(command) {
+    const cmd = String(command || '').trim();
+    if (!cmd) return;
+    const word = cmd.toLowerCase().split(/\s+/)[0];
+    if (BLOCKED.has(word)) {
+      this.pendingText.push(`> ${cmd}\n[Your command was not sent] '${word}' is handled by the app, not the game.`);
+      this.h.onInfo?.({ level: 'warn', text: `Blocked meta-command: ${cmd}` });
+      return;
+    }
+
+    await this.cooldown();
+
+    this.agentMoves++;
+    this.h.onEcho?.(cmd, 'agent');
+    let text;
+    try {
+      text = await this.game.send(cmd);
+    } catch (err) {
+      this.pendingText.push(`> ${cmd}\n[error] ${err.message}`);
+      this.h.onInfo?.({ level: 'error', text: err.message });
+      return;
+    }
+    this.afterTurn(cmd, text, 'agent');
+  }
+
+  /** A command typed by the person, straight into the game. */
+  async playerCommand(command) {
+    const cmd = String(command || '').trim();
+    if (!cmd) return;
+    this.playerMoves++;
+    this.h.onEcho?.(cmd, 'player');
+    let text;
+    try {
+      text = await this.game.send(cmd);
+    } catch (err) {
+      this.h.onInfo?.({ level: 'error', text: err.message });
+      return;
+    }
+    this.afterTurn(cmd, text, 'player');
+  }
+
+  afterTurn(cmd, text, by) {
+    const prevScore = this.score;
+    const before = this.rooms.length;
+    this.applyStatus(text);
+
+    const prefix = by === 'player' ? `> ${cmd}   (typed by the player)\n` : `> ${cmd}\n`;
+    this.pendingText.push(prefix + text);
+    this.h.onState?.(this.stateView());
+
+    const scoreDelta = (this.score ?? 0) - (prevScore ?? 0);
+    const newRoom = this.rooms.length > before;
+    if (scoreDelta > 0 || newRoom) this.lastProgressMove = this.agentMoves;
+    if (scoreDelta > 0) {
+      this.h.onInfo?.({ level: 'good', text: `Score +${scoreDelta} → ${this.score}` });
+    }
+
+    if (by === 'agent') this.checkLoops(cmd, text);
+    this.lastActionAt = Date.now();
+  }
+
+  applyStatus(text) {
+    const st = this.game.io?.status;
+    if (st?.location && st.location !== 'Unknown') {
+      this.setRoom(st.location);
+    } else if (text) {
+      const guessed = guessRoom(text);
+      if (guessed) this.setRoom(guessed);
+    }
+    if (Number.isFinite(st?.score)) this.score = st.score;
+    // V3 gives a real move count; otherwise count what has been played here.
+    this.moves = Number.isFinite(st?.turns) ? st.turns : this.agentMoves + this.playerMoves;
+  }
+
+  setRoom(name) {
+    this.room = name;
+    if (!this.rooms.includes(name)) this.rooms.push(name);
+  }
+
+  checkLoops(cmd, text) {
+    const key = `${this.room || ''}|${cmd.toLowerCase()}|${(text || '').slice(0, 120)}`;
+    this.recent = [...this.recent, key].slice(-6);
+    if (this.recent.filter((k) => k === key).length >= 3) {
+      this.warnings.push(
+        `You have tried '${cmd}' here several times with the same result. Try something different.`);
+    }
+    const stall = this.settings.stallMoves || 40;
+    if (this.agentMoves - this.lastProgressMove >= stall) {
+      this.lastProgressMove = this.agentMoves;
+      this.warnings.push(
+        `No new rooms or points in the last ${stall} moves. Review your notes and map, ` +
+        `and try unexplored exits or unsolved puzzles.`);
+    }
+  }
+
+  /** Cool-down: the slowest part of the promise that the agent won't run away. */
+  async cooldown() {
+    const seconds = Number(this.settings.cooldown || 0);
+    if (!(seconds > 0)) return;
+    const waitMs = seconds * 1000 - (Date.now() - this.lastActionAt);
+    if (waitMs <= 0) return;
+    const until = Date.now() + waitMs;
+    while (this.running) {
+      const left = until - Date.now();
+      if (left <= 0) break;
+      this.h.onCooldown?.({ secondsLeft: left / 1000, total: seconds });
+      await sleep(Math.min(200, left));
+    }
+    this.h.onCooldown?.({ secondsLeft: 0, total: seconds });
+  }
+}

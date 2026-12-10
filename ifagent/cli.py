@@ -50,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--headless", action="store_true", help="print to stdout instead of the terminal UI")
     p.add_argument("--max-moves", type=int, default=400)
     p.add_argument("--delay", type=float, default=0.0, help="seconds between moves in auto mode")
+    p.add_argument("--cooldown", type=float, default=0.0,
+                   help="minimum seconds between agent actions, in every mode (0 = off)")
     p.add_argument("--seed", type=int, default=0, help="game random seed")
     p.add_argument("--valid-actions", action="store_true", help="show Jericho's valid-action list (slower)")
     p.add_argument("--log-dir", default="runs", help="where transcripts go")
@@ -107,7 +109,8 @@ def _build(a: argparse.Namespace):
     backend = open_game(a.story, a.backend, a.interpreter, seed=a.seed)
     provider = make_provider(cfg)
     scfg = SessionConfig(goal=a.goal, mode=a.mode, max_moves=a.max_moves, max_cost=a.budget, save_mode=a.saves,
-                         delay=a.delay, valid_actions=a.valid_actions, log_dir=None if a.no_log else a.log_dir)
+                         delay=a.delay, cooldown=a.cooldown, valid_actions=a.valid_actions,
+                         log_dir=None if a.no_log else a.log_dir)
     return Session(backend, provider, scfg, Path(a.story).stem)
 
 
