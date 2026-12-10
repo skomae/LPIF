@@ -106,6 +106,23 @@ megabytes are in, warns after 25 s without a new byte, checks the browser's quot
 (a phone can offer less than the model needs), and the worker itself now reports its own death:
 a worker that crashes used to leave the promise pending forever, showing a frozen 100%.
 
+## Saves
+
+Three slots (A, B, C), earned the same way as in the terminal app: you start with one save token
+and hold three at most; a point scored earns one, and so does every five new rooms. A save spends a
+token, a restore is free. The agent asks for them in JSON — `{"action":"save","slot":"a"}` — and you
+can type `save a` / `restore b`, or use the buttons in the State panel.
+
+The Z-machine's own SAVE and RESTORE opcodes are the only route to a memory image, so a save sends
+the verb and lets the interpreter hand its bytes to `BrowserIO.save()`; the slot comes from the
+caller, not from a filename prompt. Each slot also stores what it looked like — room, move, score —
+because a V5+ game never calls `showStatusLine`, so the game alone cannot say where you were. On
+restore that metadata is what the state pane and the agent see; without it a slot would leave the
+agent believing it is somewhere it is not.
+
+Typing the bare `save`, `restore` or `undo` is refused: those are app actions, and letting the verb
+through would save without spending a token.
+
 ## Voice input
 
 Turn on **Dictate commands** and a microphone button appears next to the command box: record,
