@@ -29,6 +29,11 @@ base_url = "http://localhost:8080/v1"
 type = "openai"
 base_url = "http://localhost:8080/v1"
 
+[servers.omlx]           # oMLX on Apple silicon
+type = "openai"
+base_url = "http://localhost:8000/v1"
+api_key_env = "OMLX_API_KEY"   # only needed if you set an API key in oMLX
+
 [servers.vllm]
 type = "openai"
 base_url = "http://localhost:8000/v1"
