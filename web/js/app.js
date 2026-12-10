@@ -2,6 +2,13 @@ import { Game } from './zm.js';
 import { Agent, DEFAULT_GOAL } from './agent.js';
 import { PROVIDERS, providerConfig, listModels, normalizeBase, blockedReason } from './providers.js';
 import { GAMES, gameById, fetchGameBytes, looksLikeStory } from './games.js';
+import {
+  WASM_MODELS, WASM_DEFAULT, wasmModel, preferredDevice, deviceKnown,
+  loadModel, dropModel, storageInfo, requestPersistence, cachedModels, clearModelCache,
+} from './wasm.js';
+import {
+  ASR_MODELS, ASR_DEFAULT, asrModel, transcribe, micSupported, startRecording, decodeToMono16k,
+} from './asr.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +30,10 @@ const defaultSettings = {
   stallMoves: 40,
   mode: 'auto',
   goal: '',
+  wasm: false,
+  wasmModel: WASM_DEFAULT,
+  voice: false,
+  voiceModel: ASR_DEFAULT,
 };
 
 let settings = { ...defaultSettings, ...store.get('settings', {}) };
@@ -50,6 +61,9 @@ function fmtTokens(n) { return n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(
 function currentModelLabel() {
   const p = PROVIDERS[settings.provider];
   if (!p) return 'Set up a model';
+  if (settings.provider === 'wasm') {
+    return `Browser · ${wasmModel(settings.model || settings.wasmModel).label}`;
+  }
   if (!settings.model) return `${p.label} — pick a model`;
   return `${p.label.split(' ')[0]} · ${settings.model}`;
 }
@@ -59,6 +73,8 @@ function renderProviderOptions() {
   const sel = $('providerSel');
   sel.innerHTML = '';
   for (const [id, p] of Object.entries(PROVIDERS)) {
+    // The in-browser provider only appears once the player has opted in.
+    if (id === 'wasm' && !settings.wasm) continue;
     const opt = document.createElement('option');
     opt.value = id;
     opt.textContent = p.label;
@@ -74,7 +90,13 @@ function syncSettingsForm() {
   $('keyInput').placeholder = p?.keyOptional ? 'not needed for local servers' : 'paste your key';
   $('modelInput').value = settings.model || '';
   $('baseUrlInput').value = settings.baseUrl || p?.base || '';
-  $('baseUrlField').hidden = !(settings.provider === 'custom' || settings.provider === 'ollama');
+  const local = settings.provider === 'wasm';
+  $('keyInput').closest('label').hidden = local;
+  $('modelInput').closest('label').hidden = local;
+  $('baseUrlField').hidden = local || !(settings.provider === 'custom' || settings.provider === 'ollama');
+  syncWasmPanel();
+  syncVoicePanel();
+  refreshStorage();
   $('tempInput').value = settings.temperature;
   $('maxMovesInput').value = settings.maxMoves;
   $('cooldownInput').value = settings.cooldown;
@@ -95,6 +117,120 @@ function openSettings() {
   $('settingsDlg').showModal();
 }
 
+// ---------------------------------------------------------------- in-browser panels
+function sizeOf(spec) {
+  return spec.size?.[preferredDevice()] ?? spec.size?.wasm ?? spec.size ?? '?';
+}
+
+function syncWasmPanel() {
+  const on = !!settings.wasm;
+  $('wasmToggle').checked = on;
+  $('wasmBox').hidden = !on;
+
+  const sel = $('wasmModelSel');
+  if (!sel.options.length) {
+    for (const m of WASM_MODELS) {
+      const o = document.createElement('option');
+      o.value = m.id;
+      o.textContent = `${m.label} · ${sizeOf(m)} MB`;
+      sel.appendChild(o);
+    }
+    sel.value = settings.wasmModel || WASM_DEFAULT;
+  }
+  const spec = wasmModel(sel.value);
+  $('wasmNote').textContent = `${spec.note} Runs on ${preferredDevice() === 'webgpu' ? 'WebGPU' : 'WebAssembly'} in this tab.`;
+}
+
+function syncVoicePanel() {
+  const on = !!settings.voice && micSupported();
+  $('voiceToggle').checked = !!settings.voice;
+  $('voiceToggle').disabled = !micSupported();
+  $('voiceBox').hidden = !on;
+  $('micBtn').hidden = !on;
+
+  const sel = $('voiceModelSel');
+  if (!sel.options.length) {
+    for (const m of ASR_MODELS) {
+      const o = document.createElement('option');
+      o.value = m.id;
+      o.textContent = `${m.label} · ${m.size} MB`;
+      sel.appendChild(o);
+    }
+    sel.value = settings.voiceModel || ASR_DEFAULT;
+  }
+  $('voiceNote').textContent = asrModel(sel.value).note;
+  if (!micSupported()) {
+    $('voiceStatus').textContent = 'This browser has no microphone recording support.';
+    $('voiceStatus').className = 'msg err';
+  }
+}
+
+async function refreshStorage() {
+  const el = $('storageStatus');
+  if (!el) return;
+  try {
+    const info = await storageInfo();
+    const repos = [...WASM_MODELS.map((m) => m.repo), ...ASR_MODELS.map((m) => m.repo)];
+    const cached = await cachedModels(repos);
+    const mb = (n) => (n / 1048576).toFixed(n > 10485760 ? 0 : 1);
+    el.textContent = `${info.persisted ? 'Persistent storage: on' : 'Persistent storage: off'} · `
+      + `${mb(info.usage)} MB used of ${info.quota ? mb(info.quota) : '?'} MB · `
+      + `${cached.size} model${cached.size === 1 ? '' : 's'} cached`;
+    $('persistBtn').disabled = info.persisted;
+    $('persistBtn').textContent = info.persisted ? 'downloads are kept' : 'keep downloads';
+  } catch (err) {
+    el.textContent = `Storage info unavailable: ${err.message}`;
+  }
+}
+
+// ---------------------------------------------------------------- voice input
+let recorder = null;
+
+async function toggleMic() {
+  const btn = $('micBtn');
+  const hint = $('micHint');
+  hint.hidden = false;
+
+  if (recorder && recorder.recording) {
+    btn.classList.remove('live');
+    const blob = await recorder.stop();
+    recorder = null;
+    hint.textContent = 'Transcribing on this device…';
+    try {
+      const audio = await decodeToMono16k(blob);
+      const spec = asrModel(settings.voiceModel || ASR_DEFAULT);
+      let lastPct = -1;
+      const text = await transcribe(audio, spec, (p) => {
+        if (p.pct != null && p.pct !== lastPct) {
+          lastPct = p.pct;
+          hint.textContent = `Loading ${spec.label}: ${p.pct}%`;
+        }
+      });
+      if (text) {
+        const input = $('typeInput');
+        input.value = text;
+        input.focus();
+        input.setSelectionRange(text.length, text.length);
+        hint.textContent = `Heard: “${text}” — Enter sends it, or edit first.`;
+      } else {
+        hint.textContent = 'Nothing recognised. Try again, a little closer to the mic.';
+      }
+      await refreshStorage();
+    } catch (err) {
+      hint.textContent = `Speech model failed: ${err.message}`;
+    }
+    return;
+  }
+
+  try {
+    recorder = await startRecording();
+    btn.classList.add('live');
+    hint.textContent = 'Listening… tap the microphone again to stop.';
+  } catch (err) {
+    hint.textContent = `Microphone unavailable: ${err.message}`;
+  }
+}
+
 function saveSettingsFromForm() {
   const provider = $('providerSel').value;
   const key = $('keyInput').value.trim();
@@ -104,8 +240,12 @@ function saveSettingsFromForm() {
   settings = {
     ...settings,
     provider,
-    model: $('modelInput').value.trim(),
-    baseUrl: $('baseUrlInput').value.trim(),
+    model: provider === 'wasm' ? $('wasmModelSel').value : $('modelInput').value.trim(),
+    baseUrl: provider === 'wasm' ? '' : $('baseUrlInput').value.trim(),
+    wasm: $('wasmToggle').checked,
+    wasmModel: $('wasmModelSel').value,
+    voice: $('voiceToggle').checked,
+    voiceModel: $('voiceModelSel').value,
     temperature: Math.max(0, Math.min(2, Number($('tempInput').value) || 0)),
     maxMoves: Math.max(1, Math.min(5000, Number($('maxMovesInput').value) || 200)),
     cooldown: Math.max(0, Math.min(120, Number($('cooldownInput').value) || 0)),
@@ -344,6 +484,9 @@ function boot() {
   $('modelBtn').classList.toggle('unset', !settings.model);
   renderMode(settings.mode);
 
+  // The backend is chosen by the worker at load time; this only re-quotes the size.
+  if (deviceKnown()) syncWasmPanel();
+
   $('gameBtn').addEventListener('click', () => { renderGameList(); $('gameDlg').showModal(); });
   $('modelBtn').addEventListener('click', openSettings);
   $('helpBtn').addEventListener('click', () => $('helpDlg').showModal());
@@ -378,6 +521,94 @@ function boot() {
       msg.textContent = '';
       msg.className = 'msg';
     }
+  });
+
+  // ---- in-browser model panel
+  $('wasmToggle').addEventListener('change', () => {
+    const on = $('wasmToggle').checked;
+    settings.wasm = on;
+    if (on) settings.provider = 'wasm';
+    else if (settings.provider === 'wasm') settings.provider = 'openai';
+    store.set('settings', settings);
+    renderProviderOptions();
+    syncSettingsForm();
+  });
+
+  $('wasmModelSel').addEventListener('change', () => {
+    settings.wasmModel = $('wasmModelSel').value;
+    store.set('settings', settings);
+    syncWasmPanel();
+    $('modelName').textContent = currentModelLabel();
+  });
+
+  $('wasmLoadBtn').addEventListener('click', async () => {
+    const spec = wasmModel($('wasmModelSel').value);
+    const status = $('wasmStatus');
+    const meter = $('wasmMeter');
+    const fill = $('wasmMeterFill');
+    status.className = 'msg';
+    status.textContent = `Loading ${spec.label} — the first run downloads about ${sizeOf(spec)} MB.`;
+    meter.hidden = false;
+    fill.style.width = '0%';
+    let last = 0;
+    try {
+      await loadModel(spec, (p) => {
+        if (p.pct != null && p.pct >= last) {
+          last = p.pct;
+          fill.style.width = `${p.pct}%`;
+          status.textContent = `Downloading ${(p.file || 'weights').split('/').pop()} — ${p.pct}%`;
+        }
+      });
+      status.className = 'msg ok';
+      status.textContent = `${spec.label} is loaded and stays cached. Switch to Auto and it plays on its own.`;
+      fill.style.width = '100%';
+      await refreshStorage();
+    } catch (err) {
+      status.className = 'msg err';
+      status.textContent = `Could not load ${spec.label}: ${err.message}`;
+      meter.hidden = true;
+    }
+  });
+
+  $('wasmDropBtn').addEventListener('click', async () => {
+    const spec = wasmModel($('wasmModelSel').value);
+    await dropModel(spec);
+    await clearModelCache([spec.repo]);
+    $('wasmStatus').className = 'msg';
+    $('wasmStatus').textContent = `${spec.label} deleted from this browser.`;
+    $('wasmMeter').hidden = true;
+    await refreshStorage();
+  });
+
+  // ---- voice
+  $('voiceToggle').addEventListener('change', () => {
+    settings.voice = $('voiceToggle').checked;
+    store.set('settings', settings);
+    syncVoicePanel();
+  });
+
+  $('voiceModelSel').addEventListener('change', () => {
+    settings.voiceModel = $('voiceModelSel').value;
+    store.set('settings', settings);
+    syncVoicePanel();
+  });
+
+  $('micBtn').addEventListener('click', toggleMic);
+
+  // ---- storage
+  $('persistBtn').addEventListener('click', async () => {
+    const ok = await requestPersistence();
+    await refreshStorage();
+    // refreshStorage rewrites the line, so the explanation goes after it.
+    $('storageStatus').textContent = ok
+      ? 'Persistent storage granted — model downloads will not be evicted.'
+      : 'The browser declined for now. It usually grants this once the app is installed to the home screen and used a few times; downloads still work meanwhile.';
+  });
+
+  $('clearModelsBtn').addEventListener('click', async () => {
+    await clearModelCache([...WASM_MODELS.map((m) => m.repo), ...ASR_MODELS.map((m) => m.repo)]);
+    $('storageStatus').textContent = 'Model cache cleared.';
+    await refreshStorage();
   });
 
   $('listModelsBtn').addEventListener('click', async () => {
