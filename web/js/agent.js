@@ -4,6 +4,7 @@
 
 import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
+import { Digest, turnLine } from './digest.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -66,8 +67,9 @@ Reply with ONE JSON object and nothing else:
 No code fences, no prose around it.`;
 }
 
-export function observation({ gameText, stateText, playerMessages, warnings }) {
+export function observation({ gameText, stateText, playerMessages, warnings, earlier }) {
   const parts = [`GAME OUTPUT:\n${(gameText || '').trim() || '(no output)'}`];
+  if (earlier) parts.push(`EARLIER IN THIS GAME (compressed):\n${earlier}`);
   for (const m of playerMessages) parts.push(`Player says: ${m}`);
   for (const w of warnings) parts.push(`NOTE: ${w}`);
   parts.push(`STATE:\n${stateText}`);
@@ -210,6 +212,12 @@ export class Agent {
     // token for every point scored and for every five new rooms. Restoring is free.
     this.saves = { tokens: 1, max: 3, made: 0, restores: 0, roomsAwarded: 0 };
 
+    // Long sessions: the last few turns go to the model verbatim, everything older becomes a
+    // digest (see digest.js). 12 messages is six turns — enough for "I just tried that".
+    this.historyKeep = Number(settings.historyKeep) > 3 ? Number(settings.historyKeep) : 12;
+    this.digest = new Digest();
+    this.turnLines = [];        // one line per agent turn, whether or not it is still in the window
+
     this.history = [];
     this.pendingText = [];
     this.playerMessages = [];
@@ -291,12 +299,16 @@ export class Agent {
       goal: this.goal, notes: this.notes, subgoal: this.subgoal,
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
-      saves: { ...this.saves }, slots: this.game.slotList(),
+      saves: { ...this.saves }, slots: this.game.slotList(), digest: this.digest.toJSON(),
     };
   }
 
   stateText() {
-    const map = this.rooms.length ? this.rooms.join(', ') : '(nothing mapped yet)';
+    const shown = this.rooms.slice(-40);
+    const hidden = this.rooms.length - shown.length;
+    const map = shown.length
+      ? `${hidden ? `(${hidden} earlier rooms not listed) ` : ''}${shown.join(', ')}`
+      : '(nothing mapped yet)';
     const slots = this.game.slotList()
       .map((s) => `${s.slot.toUpperCase()}: ${s.filled ? `${s.meta?.room || '?'} (move ${s.meta?.moves ?? '?'})` : 'empty'}`)
       .join(', ');
@@ -304,7 +316,7 @@ export class Agent {
       `ROOM: ${this.room || 'unknown'}`,
       `SCORE: ${this.score ?? '?'}${this.maxScore ? ` / ${this.maxScore}` : ''}   MOVES: ${this.moves}`,
       `SAVES: ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} · ${slots}`,
-      `MAP: ${map}`,
+      `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
       `NOTES: ${this.notes || '(empty)'}`,
     ].join('\n');
@@ -359,6 +371,7 @@ export class Agent {
       stateText: this.stateText(),
       playerMessages: this.playerMessages,
       warnings: this.warnings,
+      earlier: this.digest.text(),
     });
     this.pendingText = [];
     this.playerMessages = [];
@@ -423,10 +436,31 @@ export class Agent {
     await this.execute(command);
   }
 
+  /** Fold whatever is falling out of the window into the digest. */
+  compressHistory() {
+    if (this.history.length > this.historyKeep) {
+      let start = this.history.length - this.historyKeep;
+      if (this.history[start]?.role === 'assistant') start += 1;   // never open on a reply
+      this.history = this.history.slice(start);
+    }
+    // The turns still inside the window are sent verbatim; everything before them is the digest.
+    const keepTurns = Math.floor(this.historyKeep / 2);
+    const older = this.turnLines.slice(0, Math.max(0, this.turnLines.length - keepTurns));
+    this.digest.set(older);
+    if (!this._announcedDigest && this.digest.turns > 0) {
+      this._announcedDigest = true;
+      this.h.onInfo?.({
+        level: 'info',
+        text: 'Long session: earlier turns are being compressed into a summary so the model keeps the thread without the whole transcript.',
+      });
+    }
+  }
+
   async askModel(obs) {
     this.history.push({ role: 'user', content: obs });
-    // Keep the transcript bounded; the STATE block carries the long memory.
-    const trimmed = this.history.slice(-24);
+    // Bounded, but not silently: whatever leaves the window is folded into the digest first.
+    this.compressHistory();
+    const trimmed = this.history.slice(-this.historyKeep);
 
     this.h.onThinkingStart?.();
     let reply = '';
@@ -500,6 +534,9 @@ export class Agent {
       return;
     }
     this.afterTurn(cmd, text, 'agent');
+    // One line per agent turn, recorded against the output that turn produced, so the digest
+    // and the chat window stay in step (see compressHistory).
+    this.turnLines.push(turnLine({ command: cmd }, text));
   }
 
   /** A command typed by the person, straight into the game. */
@@ -620,6 +657,7 @@ export class Agent {
       text: `Saved to ${label}${meta?.room ? ` — ${meta.room}` : ''}. ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} left.`,
     });
     this.pendingText.push(`[You saved to slot ${label}${meta?.room ? ` in ${meta.room}` : ''}. ${this.saves.tokens} save token(s) left.]`);
+    this.turnLines.push(`SAVE ${label}${meta?.room ? ` — ${meta.room}` : ''}`);
     this.h.onState?.(this.stateView());
   }
 
@@ -649,6 +687,7 @@ export class Agent {
       text: `Restored ${label}${meta.room ? ` — back in ${meta.room}` : ''}.`,
     });
     this.pendingText.push(`[You restored slot ${label}${meta.room ? ` (${meta.room})` : ''}. Restoring is free; ${this.saves.tokens} save token(s) still held.]`);
+    this.turnLines.push(`RESTORE ${label}${meta.room ? ` — ${meta.room}` : ''}`);
     this.h.onState?.(this.stateView());
   }
 

@@ -3,7 +3,7 @@
 // Bump CACHE when shipping a change — an old worker otherwise serves old code
 // for a load, which looks exactly like "the deploy did nothing".
 
-const CACHE = 'lpif-v9';
+const CACHE = 'lpif-v10';
 
 const SHELL = [
   './',
@@ -12,6 +12,7 @@ const SHELL = [
   'manifest.webmanifest',
   'js/app.js',
   'js/agent.js',
+  'js/digest.js',
   'js/providers.js',
   'js/games.js',
   'js/zm.js',

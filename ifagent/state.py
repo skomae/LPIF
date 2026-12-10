@@ -72,6 +72,10 @@ class AutoMap:
 
 
 _MAX_SCORE = re.compile(r"out of (?:a possible|a maximum of|a total of)\s+(\d+)", re.I)
+
+# Notes are the model's long-term memory and are re-sent every turn; this is the point past
+# which they stop being memory and start being context spent on prose.
+NOTES_LIMIT = 1800
 _INV_CMDS = {"i", "inv", "inventory", "take inventory"}
 _INV_LINE = re.compile(r"^\s*(?:an?|the|some|\d+)\s+.+", re.I)
 
@@ -199,10 +203,25 @@ class GameState:
         if self.valid_actions and for_agent:
             parts.append("SOME VALID ACTIONS HERE: " + "; ".join(self.valid_actions[:30]))
         parts.append(f"MAP ({len(self.automap.rooms)} rooms; * = you are here):\n" + (self.automap.render(self.room) or "  (nothing yet)"))
-        parts.append("YOUR NOTES:\n" + (self.notes.strip() or "(empty)"))
+        parts.append("YOUR NOTES:\n" + self.render_notes())
         if self.commands:
             parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))
         return "\n".join(parts)
+
+    def render_notes(self, limit: int = NOTES_LIMIT) -> str:
+        """The model's own memory, kept to a size that cannot crowd out the game itself.
+
+        Notes are rewritten wholesale each turn, so an agent that keeps appending will otherwise
+        spend its context on its own prose by the middle of a long game.
+        """
+        text = (self.notes or "").strip()
+        if not text:
+            return "(empty)"
+        if len(text) <= limit:
+            return text
+        return (f"{text[:limit].rstrip()}\n"
+                f"…(your notes were cut at {limit} characters — rewrite them shorter, "
+                f"keeping only what you still need)")
 
 
 _INVALID = re.compile(

@@ -106,6 +106,33 @@ megabytes are in, warns after 25 s without a new byte, checks the browser's quot
 (a phone can offer less than the model needs), and the worker itself now reports its own death:
 a worker that crashes used to leave the promise pending forever, showing a frozen 100%.
 
+## Long sessions
+
+A game can run for hundreds of turns. Neither front end sends the whole transcript, and neither
+should — but they used to lose it *silently*, which is worse than not sending it: the model was
+told what happened recently and left to assume nothing came before.
+
+The browser app sends the last six turns verbatim and a digest of everything older:
+
+    EARLIER IN THIS GAME (compressed):
+    - n → Old Winery
+    - s → Attic
+    - inventory → You are carrying: a chocolate biscuit, …
+
+`digest.js` builds those lines at the moment each turn happens (an observation arrives *before*
+the command it will produce, so pairing messages after the fact labels every move with the
+previous move's result). The echo the game prints back, a bare `>` prompt and the command itself
+are skipped, headings like "You are carrying:" take their list with them, and the list is capped
+at 28 lines — past that it says how many turns it is not showing instead of pretending.
+
+It is deliberately deterministic: no extra model call, no latency, and no chance of a summary
+inventing a room that does not exist. The model's own notes and the STATE block carry the meaning;
+this carries the events. `node --test web/test/*.test.mjs` covers it.
+
+The terminal app is stateless per turn — it never sends a transcript — so its growth was in the
+STATE block: the map is already capped at 40 rooms, and notes are now capped at 1800 characters
+with a line telling the model to rewrite them shorter.
+
 ## Saves
 
 Three slots (A, B, C), earned the same way as in the terminal app: you start with one save token

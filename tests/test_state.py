@@ -63,3 +63,19 @@ def test_looking_a_slot_up_is_not_a_restore():
     bank.get("a")
     bank.get("a")
     assert bank.restores_made == 0
+
+
+def test_long_notes_are_cut_so_they_cannot_crowd_out_the_game():
+    s = state_with_game(["lantern"])
+    s.notes = "clue: " * 800          # 4800 characters of the model's own prose
+    rendered = s.render()
+    assert len(rendered) < 2600, "the state block must stay bounded"
+    assert "rewrite them shorter" in rendered, "the model has to be told, or it will just re-append"
+
+
+def test_notes_below_the_limit_are_left_alone():
+    s = state_with_game(["lantern"])
+    s.notes = "the key fits the door\nlamp oil is in the cellar"
+    rendered = s.render()
+    assert "the key fits the door" in rendered
+    assert "rewrite them shorter" not in rendered

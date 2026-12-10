@@ -472,6 +472,11 @@ function renderState(s) {
   $('rooms').innerHTML = s.rooms.map((r) => `<span class="room-pill">${escapeHtml(r)}</span>`).join('');
   $('roomCount').textContent = s.rooms.length ? `· ${s.rooms.length}` : '';
   renderSlots(s);
+  // How much of this session is no longer sent verbatim.
+  const folded = s.digest ? s.digest.turns : 0;
+  $('memory').textContent = folded
+    ? `memory: ${folded} earlier turn${folded === 1 ? '' : 's'} compressed`
+    : '';
 
   // The status bar is driven from tracked state, not only from the interpreter:
   // V5+ games never call showStatusLine, so they would otherwise sit at "—".
