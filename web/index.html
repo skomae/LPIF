@@ -48,10 +48,14 @@
     <form id="typeForm" class="type-row" autocomplete="off">
       <span class="prompt">&gt;</span>
       <input id="typeInput" placeholder="Type a command (you can play too)" autocomplete="off" spellcheck="false">
+      <button type="button" id="micBtn" class="send-btn mic-btn" aria-label="Dictate a command" title="Dictate a command" hidden>
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5a2.6 2.6 0 0 1 2.6 2.6v5.4a2.6 2.6 0 1 1-5.2 0V6.1A2.6 2.6 0 0 1 12 3.5zm6.2 7.6v.6a6.2 6.2 0 0 1-12.4 0v-.6M12 18.1V21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
       <button type="submit" class="send-btn" aria-label="Send command">
         <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h14m0 0l-5-5m5 5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
     </form>
+    <p id="micHint" class="mic-hint" role="status" hidden></p>
   </section>
 
   <section id="agentPane" class="pane" aria-label="AI">
@@ -164,6 +168,48 @@
       <input id="cooldownInput" type="number" step="0.5" min="0" max="120" value="1.5">
       <span class="dim small">A floor on how fast the agent may act, in every mode. 0 turns it off.</span>
     </label>
+
+    <h2 class="sheet-sep">In the browser</h2>
+    <label class="check">
+      <input id="wasmToggle" type="checkbox">
+      <span>Run the model here with WebAssembly <span class="dim">— no key, no server</span></span>
+    </label>
+
+    <div id="wasmBox" hidden>
+      <label class="field">
+        <span>Browser model</span>
+        <select id="wasmModelSel"></select>
+        <span id="wasmNote" class="dim small"></span>
+      </label>
+      <div class="row">
+        <button type="button" id="wasmLoadBtn" class="mini">download &amp; load</button>
+        <button type="button" id="wasmDropBtn" class="mini">delete</button>
+      </div>
+      <div class="meter" id="wasmMeter" hidden><div class="meter-fill" id="wasmMeterFill"></div></div>
+      <p id="wasmStatus" class="msg" role="status"></p>
+    </div>
+
+    <h2 class="sheet-sep">Voice</h2>
+    <label class="check">
+      <input id="voiceToggle" type="checkbox">
+      <span>Dictate commands <span class="dim">— transcribed on this device</span></span>
+    </label>
+
+    <div id="voiceBox" hidden>
+      <label class="field">
+        <span>Speech model</span>
+        <select id="voiceModelSel"></select>
+        <span id="voiceNote" class="dim small"></span>
+      </label>
+      <p id="voiceStatus" class="msg" role="status"></p>
+    </div>
+
+    <h2 class="sheet-sep">Storage</h2>
+    <p id="storageStatus" class="dim small">—</p>
+    <div class="row">
+      <button type="button" id="persistBtn" class="mini">keep downloads</button>
+      <button type="button" id="clearModelsBtn" class="mini">clear model cache</button>
+    </div>
 
     <p id="settingsMsg" class="msg" role="status"></p>
 
