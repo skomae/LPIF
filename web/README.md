@@ -135,7 +135,10 @@ with a line telling the model to rewrite them shorter.
 
 ## Saves
 
-Three slots (A, B, C), earned the same way as in the terminal app: you start with one save token
+Three slots (A, B, C), and a policy you choose in settings: **earned** (the default, same as the
+terminal), **unlimited**, or **off** — the same three the terminal has as `--saves`.
+
+When saves are earned you start with one save token
 and hold three at most; a point scored earns one, and so does every five new rooms. A save spends a
 token, a restore is free. The agent asks for them in JSON — `{"action":"save","slot":"a"}` — and you
 can type `save a` / `restore b`, or use the buttons in the State panel.

@@ -30,7 +30,18 @@ export function compactSystemPrompt({ game }) {
   ].join('\n');
 }
 
-export function systemPrompt({ game, goal }) {
+export function systemPrompt({ game, goal, savesMode = 'earned' }) {
+  const saveRules = savesMode === 'off'
+    ? `- Saving is turned off for this game. Play it out; a save will be refused. Restoring from an
+  older slot is still allowed if one exists.`
+    : savesMode === 'unlimited'
+      ? `- Saving is unlimited here: {"action": "save", "slot": "a"} whenever you like, and
+  {"action": "restore", "slot": "a"} to go back. Neither costs anything.`
+      : `- Saves are earned, not free. You hold save tokens — one at birth, three at most. Scoring a point
+  earns one, and so does every five rooms you map. A save spends one; a restore costs nothing.
+- To save: {"action": "save", "slot": "a"} and nothing else. Slots are a, b and c. To go back:
+  {"action": "restore", "slot": "a"}. Use them when the game turns dangerous: a slot remembers the
+  room, score and move it was taken at, and everything after it is undone.`;
   return `You are playing a classic interactive fiction (text adventure) game called "${game}". You type
 commands, the game answers in text. A person is watching you play and may send you advice or a new
 goal; their messages are marked "Player says". Treat them as helpful suggestions from a friend.
@@ -54,11 +65,7 @@ from the game itself.
   seen but left behind, dangers. Update them when you learn something; they are your long-term
   memory, because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
-- Saves are earned, not free. You hold save tokens — one at birth, three at most. Scoring a point
-  earns one, and so does every five rooms you map. A save spends one; a restore costs nothing.
-- To save: {"action": "save", "slot": "a"} and nothing else. Slots are a, b and c. To go back:
-  {"action": "restore", "slot": "a"}. Use them when the game turns dangerous: a slot remembers the
-  room, score and move it was taken at, and everything after it is undone.
+${saveRules}
 
 # How to answer
 Reply with ONE JSON object and nothing else:
@@ -208,8 +215,10 @@ export class Agent {
     this.playerMoves = 0;
     this.deaths = 0;
 
-    // Earned saves, same rules as the terminal app: one token to start, three at most, a
-    // token for every point scored and for every five new rooms. Restoring is free.
+    // Earned saves, same rules as the terminal app: one token at the start, three at most, a
+    // token per point scored and per five new rooms. Restoring is free. The terminal's
+    // --saves off|earned|unlimited exists here too.
+    this.savesMode = ['earned', 'unlimited', 'off'].includes(settings.saves) ? settings.saves : 'earned';
     this.saves = { tokens: 1, max: 3, made: 0, restores: 0, roomsAwarded: 0 };
 
     // Long sessions: the last few turns go to the model verbatim, everything older becomes a
@@ -299,7 +308,7 @@ export class Agent {
       goal: this.goal, notes: this.notes, subgoal: this.subgoal,
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
-      saves: { ...this.saves }, slots: this.game.slotList(), digest: this.digest.toJSON(),
+      saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
     };
   }
 
@@ -310,12 +319,17 @@ export class Agent {
       ? `${hidden ? `(${hidden} earlier rooms not listed) ` : ''}${shown.join(', ')}`
       : '(nothing mapped yet)';
     const slots = this.game.slotList()
-      .map((s) => `${s.slot.toUpperCase()}: ${s.filled ? `${s.meta?.room || '?'} (move ${s.meta?.moves ?? '?'})` : 'empty'}`)
+      .map((s) => `${s.slot.toUpperCase()}: ${s.filled
+        ? `${s.meta?.room || 'unknown room'}${s.meta?.moves ? ` (move ${s.meta.moves})` : ''}`
+        : 'empty'}`)
       .join(', ');
+    const budget = this.savesMode === 'earned'
+      ? `${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'}`
+      : this.savesMode;
     return [
       `ROOM: ${this.room || 'unknown'}`,
       `SCORE: ${this.score ?? '?'}${this.maxScore ? ` / ${this.maxScore}` : ''}   MOVES: ${this.moves}`,
-      `SAVES: ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} · ${slots}`,
+      `SAVES (${this.savesMode}): ${budget} · ${slots}`,
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
       `NOTES: ${this.notes || '(empty)'}`,
@@ -329,7 +343,7 @@ export class Agent {
     this.finished = false;
     this.system = this.settings?.provider === 'wasm'
       ? compactSystemPrompt({ game: this.gameName })
-      : systemPrompt({ game: this.gameName, goal: this.goal });
+      : systemPrompt({ game: this.gameName, goal: this.goal, savesMode: this.savesMode });
 
     try {
       while (this.running) {
@@ -588,9 +602,9 @@ export class Agent {
     const newRoom = this.rooms.length > before;
     if (scoreDelta > 0 || newRoom) this.lastProgressMove = this.agentMoves;
     if (scoreDelta > 0) {
-      // A point buys a save token, same as the terminal app.
+      // A point buys a save token when saves are earned, same as the terminal app.
       const had = this.saves.tokens;
-      this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
+      if (this.savesMode === 'earned') this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
       this.h.onInfo?.({ level: 'good', text: `Score +${scoreDelta} → ${this.score}${this.saves.tokens > had ? ' · save token earned' : ''}` });
     }
     // Every five rooms mapped earns one too.
@@ -598,7 +612,7 @@ export class Agent {
     while (this.saves.roomsAwarded < earned) {
       this.saves.roomsAwarded += 1;
       const had = this.saves.tokens;
-      this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
+      if (this.savesMode === 'earned') this.saves.tokens = Math.min(this.saves.max, this.saves.tokens + 1);
       if (this.saves.tokens > had) this.h.onInfo?.({ level: 'good', text: `Five rooms mapped · save token earned` });
     }
 
@@ -640,23 +654,29 @@ export class Agent {
     }
   }
 
-  /** Save into one of the three slots; costs a token. */
+  /** Save into one of the three slots; costs a token when saves are earned. */
   async saveSlot(slot) {
     const label = slot.toUpperCase();
-    if (this.saves.tokens <= 0) {
+    if (this.savesMode === 'off') {
+      this.pendingText.push('Saving is turned off for this game. Play it out.');
+      this.h.onInfo?.({ level: 'warn', text: 'Saving is off for this game.' });
+      return;
+    }
+    if (this.savesMode === 'earned' && this.saves.tokens <= 0) {
       this.pendingText.push(`You have no save tokens left. Scoring a point or finding five new rooms earns one; there is no other way to save.`);
       this.h.onInfo?.({ level: 'warn', text: `No save tokens — slot ${label} not written.` });
       return;
     }
-    const text = await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score });
-    this.saves.tokens -= 1;
+    await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score });
+    if (this.savesMode === 'earned') this.saves.tokens -= 1;
     this.saves.made += 1;
     const meta = this.game.slotInfo(slot);
+    const left = this.savesMode === 'earned' ? ` ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} left.` : '';
     this.h.onInfo?.({
       level: 'good',
-      text: `Saved to ${label}${meta?.room ? ` — ${meta.room}` : ''}. ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} left.`,
+      text: `Saved to ${label}${meta?.room ? ` — ${meta.room}` : ''}.${left}`,
     });
-    this.pendingText.push(`[You saved to slot ${label}${meta?.room ? ` in ${meta.room}` : ''}. ${this.saves.tokens} save token(s) left.]`);
+    this.pendingText.push(`[You saved to slot ${label}${meta?.room ? ` in ${meta.room}` : ''}.${left}]`);
     this.turnLines.push(`SAVE ${label}${meta?.room ? ` — ${meta.room}` : ''}`);
     this.h.onState?.(this.stateView());
   }
