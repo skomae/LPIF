@@ -21,7 +21,8 @@ other OpenAI-compatible server), and it has a benchmark mode for comparing model
 ## Install
 
 ```bash
-cd if-agent
+git clone https://github.com/skomae/LPIF.git
+cd LPIF
 python -m venv .venv && . .venv/bin/activate
 pip install -e '.[jericho,dev]'
 ```
