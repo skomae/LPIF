@@ -73,7 +73,8 @@ export const PROVIDERS = {
 export function providerConfig(settings) {
   const p = PROVIDERS[settings.provider] || PROVIDERS.openai;
   const base = normalizeBase(settings.baseUrl || p.base || '', p.kind);
-  return { ...p, id: settings.provider, base, key: settings.apiKey || '', model: settings.model || '', temperature: settings.temperature ?? 0.7 };
+  return { ...p, id: settings.provider, base, key: settings.apiKey || '', model: settings.model || '',
+    temperature: settings.temperature ?? 0.7, noThinking: settings.noThinking !== false };
 }
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -218,12 +219,17 @@ export async function chat(p, { system, messages, onDelta, onThought, signal, ma
 }
 
 async function chatOpenAI(p, { system, messages, onDelta, onThought, signal, maxTokens }) {
-  const build = (withUsage) => ({
+  // Reasoning models on self-hosted servers think before answering; for a single game move
+  // that is seconds of latency and hundreds of tokens of nothing. The knob is not universal,
+  // so it is dropped and the request retried if the server objects.
+  const canKnob = p.kind === 'openai' && p.id !== 'openai';
+  const build = (withUsage, withThink) => ({
     model: p.model,
     temperature: p.temperature,
     max_tokens: maxTokens,
     stream: true,
     ...(withUsage ? { stream_options: { include_usage: true } } : {}),
+    ...(withThink ? { chat_template_kwargs: { enable_thinking: false } } : {}),
     messages: [{ role: 'system', content: system }, ...messages],
   });
 
@@ -231,15 +237,24 @@ async function chatOpenAI(p, { system, messages, onDelta, onThought, signal, max
     method: 'POST', headers: authHeaders(p), body: JSON.stringify(body), signal,
   });
 
-  // stream_options is not universal; drop it and retry once if the provider objects.
-  let res = await post(build(true));
-  if (res.status === 400) {
-    const body = await res.text();
-    if (/stream_options/i.test(body)) {
-      res = await post(build(false));
-    } else {
-      throw fail({ status: 400, statusText: 'Bad Request' }, body);
+  let withUsage = true;
+  let withThink = canKnob && p.noThinking !== false;
+  let res = await post(build(withUsage, withThink));
+  // stream_options and the thinking knob are both optional; drop whichever the server
+  // complains about, once each, instead of failing the turn.
+  for (let attempt = 0; attempt < 2 && res.status === 400; attempt += 1) {
+    const text = await res.text();
+    if (withUsage && /stream_options/i.test(text)) {
+      withUsage = false;
+      res = await post(build(withUsage, withThink));
+      continue;
     }
+    if (withThink && /chat_template|enable_thinking|unrecognized|unknown/i.test(text)) {
+      withThink = false;
+      res = await post(build(withUsage, withThink));
+      continue;
+    }
+    throw fail({ status: 400, statusText: 'Bad Request' }, text);
   }
   if (!res.ok) throw fail(res, await res.text());
 
