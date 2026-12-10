@@ -152,6 +152,12 @@
       <input id="baseUrlInput" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
     </label>
 
+    <label class="check">
+      <input id="noThinkingToggle" type="checkbox" checked>
+      <span>Skip the model's thinking step <span class="dim">— Qwen3 and DeepSeek models otherwise spend seconds
+        and hundreds of tokens reasoning before every move. Ignored by servers that don't know the setting.</span></span>
+    </label>
+
     <div class="grid2">
       <label class="field">
         <span>Temperature</span>
