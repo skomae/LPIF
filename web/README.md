@@ -70,6 +70,53 @@ a scripted reply, echoing the prompt it received. Point the app at it with the *
 provider (`http://127.0.0.1:8392/v1`, any key, model `mock-1`) and the whole loop — parser,
 interpreter, cooldown, UI — runs with no spend.
 
+## Models that run in the browser
+
+The settings sheet has an **in-browser** section: opt in, pick a model, download it once.
+Weights are ONNX, executed in a worker by transformers.js (vendored, MIT) — first WebGPU,
+falling back to WebAssembly. Nothing leaves the device and no key is involved.
+
+| Model | WebAssembly | WebGPU |
+|---|---|---|
+| SmolLM2 135M | 181 MB | 117 MB |
+| SmolLM2 360M | 387 MB | 272 MB |
+| Liquid LFM2 350M | 294 MB | 255 MB |
+| Liquid LFM2 700M | 559 MB | 496 MB |
+
+Two things worth knowing, both learned the hard way:
+
+- **The worker decides the backend, not the page.** `navigator.gpu` can be present while the
+  worker that actually runs ONNX cannot get an adapter; probing on the main thread just moves
+  the failure into the middle of a download. The worker tries WebGPU, catches the error, and
+  falls back to wasm, reporting which one it used.
+- **Small is small.** 135M reliably produces output and reliably ignores the JSON protocol, so
+  the parser now salvages a verb from prose as a last resort and the agent stops after three
+  unusable replies instead of looping. Below ~350M, expect flailing rather than play. In this
+  environment LFM2 350M also stalled and took the tab with it (294 MB plus a model already in
+  memory), which is the memory ceiling talking, not the network.
+
+Persistent storage is requested on demand (`keep downloads`); until the browser grants it,
+a large download can be evicted under pressure. The panel shows usage, quota and which models
+are cached.
+
+## Voice input
+
+Turn on **Dictate commands** and a microphone button appears next to the command box: record,
+tap again, and the transcript lands in the box ready to send or edit. Transcription runs
+locally through the same transformers.js worker — Whisper Tiny/Base or Moonshine Tiny, 28–77 MB,
+English.
+
+    mic → MediaRecorder → decodeAudioData → 16 kHz mono Float32 → whisper → text
+
+`decodeAudioData` on a 16 kHz `AudioContext` does the resampling, which is why no resampler is
+needed. Multi-channel phone input is mixed down. Recording stops at 30 s so a forgotten tab
+cannot hold the microphone.
+
+**Not verified:** the microphone itself — headless Chrome has no input device. The decode and
+transcribe halves are verified (JFK's "ask not what your country can do for you" came back
+correctly), and the button/state wiring was checked, but `getUserMedia` needs a real device
+and a permission prompt.
+
 ## "Load failed" with a local model server
 
 The site is served over **HTTPS**. A browser will not let an HTTPS page call a plain-HTTP

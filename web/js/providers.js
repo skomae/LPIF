@@ -2,6 +2,8 @@
 // provider the player configured; nothing is proxied, nothing is logged anywhere
 // but this page.
 
+import { wasmChat, wasmModel, WASM_MODELS } from './wasm.js';
+
 export const PROVIDERS = {
   openai: {
     label: 'OpenAI',
@@ -54,6 +56,17 @@ export const PROVIDERS = {
     models: [],
     keyOptional: true,
     needsBase: true,
+  },
+
+  // Weights run in a worker in this tab. No key, no network after the first download.
+  wasm: {
+    label: 'Browser (WebAssembly)',
+    kind: 'wasm',
+    base: '',
+    keyUrl: '',
+    models: WASM_MODELS.map((m) => m.id),
+    keyOptional: true,
+    local: true,
   },
 };
 
@@ -192,6 +205,12 @@ export async function listModels(p, signal) {
  * Returns { text, usage }.
  */
 export async function chat(p, { system, messages, onDelta, signal, maxTokens = 2000 }) {
+  if (p.kind === 'wasm') {
+    const out = await wasmChat(p.wasmSpec || wasmModel(p.model), {
+      system, messages, onDelta, maxTokens: Math.min(maxTokens, 160), temperature: p.temperature,
+    });
+    return out;
+  }
   if (!p.model) throw new Error('No model id set — open the model settings and pick one.');
   if (p.kind === 'anthropic') return chatAnthropic(p, { system, messages, onDelta, signal, maxTokens });
   if (p.kind === 'google') return chatGoogle(p, { system, messages, onDelta, signal, maxTokens });
