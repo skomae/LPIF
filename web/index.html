@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LPIF — let's play interactive fiction</title>
+<meta name="description" content="Watch an AI play interactive fiction. Runs the game in your browser; your API key never leaves this device.">
+<meta name="theme-color" content="#0f1115">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      <path d="M6 8.5l3 3-3 3M12 15h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span>LPIF</span>
+  </div>
+
+  <button id="gameBtn" class="chip" title="Choose a game">
+    <span id="gameName">Choose a game</span>
+  </button>
+  <button id="modelBtn" class="chip" title="Provider and API key">
+    <span id="modelName">Set up a model</span>
+  </button>
+
+  <div class="spacer"></div>
+  <button id="tabBtn" class="icon-btn tab-btn" title="Switch between the game and the AI">⇄</button>
+  <button id="installBtn" class="icon-btn" title="Install as an app" hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
+  <button id="helpBtn" class="icon-btn" title="Help">?</button>
+</header>
+
+<main id="layout">
+
+  <section id="gamePane" class="pane" aria-label="Game">
+    <div class="statusline" id="statusline">
+      <span id="stRoom">—</span>
+      <span id="stScore"></span>
+      <span id="stMoves"></span>
+    </div>
+    <div id="gameOut" class="game-out" tabindex="0" aria-live="polite"></div>
+    <form id="typeForm" class="type-row" autocomplete="off">
+      <span class="prompt">&gt;</span>
+      <input id="typeInput" placeholder="Type a command (you can play too)" autocomplete="off" spellcheck="false">
+      <button type="submit" class="send-btn" aria-label="Send command">
+        <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h14m0 0l-5-5m5 5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </form>
+  </section>
+
+  <section id="agentPane" class="pane" aria-label="AI">
+    <div class="pane-head">
+      <div class="modes" role="group" aria-label="Mode">
+        <button data-mode="auto" class="mode">Auto</button>
+        <button data-mode="step" class="mode">Step</button>
+        <button data-mode="manual" class="mode">Manual</button>
+        <button data-mode="pause" class="mode">Pause</button>
+      </div>
+      <span id="turnBadge" class="turn-badge"></span>
+      <span id="cooldownPill" class="turn-badge cooldown" hidden></span>
+    </div>
+
+    <div id="agentLog" class="agent-log" aria-live="polite">
+      <div class="empty" id="agentEmpty">
+        <p>No model connected yet.</p>
+        <p class="dim">Pick a game and a model to start.</p>
+      </div>
+    </div>
+
+    <div id="proposal" class="proposal" hidden>
+      <div class="proposal-head">
+        <span>Proposed</span>
+        <code id="proposalCmd"></code>
+      </div>
+      <div class="proposal-btns">
+        <button id="approveBtn" class="primary">Run <kbd>↵</kbd></button>
+        <button id="editBtn">Edit</button>
+        <button id="rejectBtn">Reject</button>
+      </div>
+    </div>
+
+    <form id="adviceForm" class="advice-row" autocomplete="off">
+      <input id="adviceInput" placeholder="Advise the AI…" autocomplete="off">
+      <button type="submit" title="Send advice">↑</button>
+    </form>
+  </section>
+
+  <aside id="statePane" class="pane" aria-label="State">
+    <div class="pane-head"><span>State</span>
+      <button id="statsBtn" class="mini" title="Run statistics">stats</button>
+    </div>
+    <div class="state-block">
+      <label class="state-label" for="goalInput">Goal</label>
+      <textarea id="goalInput" rows="2" spellcheck="false"></textarea>
+    </div>
+    <div class="state-block">
+      <div class="state-label">Subgoal</div>
+      <div id="subgoal" class="state-value dim">—</div>
+    </div>
+    <div class="state-block">
+      <div class="state-label">Notes <span class="dim">(the AI's memory)</span></div>
+      <div id="notes" class="state-value notes"></div>
+    </div>
+    <div class="state-block">
+      <div class="state-label">Rooms visited <span id="roomCount" class="dim"></span></div>
+      <div id="rooms" class="rooms"></div>
+    </div>
+    <div class="state-block">
+      <div class="state-label">Model</div>
+      <div id="usage" class="state-value dim">—</div>
+    </div>
+  </aside>
+</main>
+
+<!-- settings drawer -->
+<dialog id="settingsDlg" class="sheet">
+  <form method="dialog" class="sheet-body" id="settingsForm">
+    <h2>Model</h2>
+    <p class="dim small">Your key is stored in this browser only and sent straight to the provider. There is no server in between.</p>
+
+    <label class="field">
+      <span>Provider</span>
+      <select id="providerSel"></select>
+    </label>
+
+    <label class="field">
+      <span>API key</span>
+      <input id="keyInput" type="password" placeholder="paste your key" autocomplete="off" spellcheck="false">
+    </label>
+
+    <label class="field">
+      <span>Model</span>
+      <div class="row">
+        <input id="modelInput" list="modelList" placeholder="model id" autocomplete="off" spellcheck="false">
+        <button type="button" id="listModelsBtn" class="mini">list</button>
+      </div>
+      <datalist id="modelList"></datalist>
+    </label>
+
+    <label class="field" id="baseUrlField">
+      <span>Base URL <span class="dim">(for self-hosted / custom)</span></span>
+      <input id="baseUrlInput" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
+    </label>
+
+    <div class="grid2">
+      <label class="field">
+        <span>Temperature</span>
+        <input id="tempInput" type="number" step="0.1" min="0" max="2" value="0.7">
+      </label>
+      <label class="field">
+        <span>Max moves</span>
+        <input id="maxMovesInput" type="number" min="1" max="5000" value="200">
+      </label>
+    </div>
+
+    <label class="field">
+      <span>Cool-down between agent actions <span class="dim">(seconds)</span></span>
+      <input id="cooldownInput" type="number" step="0.5" min="0" max="120" value="1.5">
+      <span class="dim small">A floor on how fast the agent may act, in every mode. 0 turns it off.</span>
+    </label>
+
+    <p id="settingsMsg" class="msg" role="status"></p>
+
+    <div class="sheet-actions">
+      <button value="cancel">Cancel</button>
+      <button id="saveSettings" value="default" class="primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- game picker -->
+<dialog id="gameDlg" class="sheet">
+  <div class="sheet-body">
+    <h2>Choose a game</h2>
+    <p class="dim small">Free, freely distributable games from the IF Archive, running in your browser. Or bring your own Z-machine story file.</p>
+    <div id="gameList" class="game-list"></div>
+    <label class="upload">
+      <input id="uploadInput" type="file" accept=".z3,.z5,.z8,.zblorb,.dat" hidden>
+      <span>Upload a story file (.z3 / .z5 / .z8)</span>
+    </label>
+    <div class="sheet-actions"><button id="gameCancel">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="helpDlg" class="sheet">
+  <div class="sheet-body">
+    <h2>How this works</h2>
+    <p>The game runs entirely in this browser, on a Z-machine interpreter. You watch the AI work and can steer it.</p>
+    <ul class="help">
+      <li><b>Auto</b> — the AI plays, move after move.</li>
+      <li><b>Step</b> — it proposes a move; you run, edit or reject it (<kbd>↵</kbd> / <kbd>e</kbd> / <kbd>n</kbd>).</li>
+      <li><b>Manual</b> — you play; the AI watches and learns from what you do.</li>
+      <li><b>Pause</b> — stop the loop without losing the game.</li>
+    </ul>
+    <p>Typing in the game box below the transcript always sends a command to the game yourself. The box at the bottom of the AI panel sends <i>advice</i> to the model instead.</p>
+    <p class="dim small">Keys are kept in this browser's storage. Nothing is logged server-side, because there is no server: this is a static site.</p>
+    <div class="sheet-actions"><button id="helpClose">Close</button></div>
+  </div>
+</dialog>
+
+<dialog id="statsDlg" class="sheet">
+  <div class="sheet-body">
+    <h2>Run statistics</h2>
+    <pre id="statsBody" class="stats"></pre>
+    <div class="sheet-actions"><button id="statsClose">Close</button></div>
+  </div>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

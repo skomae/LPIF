@@ -92,6 +92,7 @@ class SessionConfig:
     max_deaths: int = 20
     save_mode: str = "earned"
     delay: float = 0.0               # seconds between moves in auto mode
+    cooldown: float = 0.0            # minimum seconds between agent actions, in any mode
     valid_actions: bool = False      # ask Jericho for valid actions each turn (slow, supported games only)
     stall_moves: int = 40            # nudge after this many moves without progress
     log_dir: str | None = "runs"
@@ -131,6 +132,7 @@ class Session:
         self._consecutive_failures = 0
         self._recent: list[str] = []
         self._last_progress_move = 0
+        self._last_action_at = 0.0
         self._t0 = time.monotonic()
 
     # ------------------------------------------------------------------ events
@@ -353,13 +355,33 @@ class Session:
             if not self.state.game_over:
                 self._pending_text.append(f"> {cmd}\n[ifagent] RESTART is only allowed after the game has ended.")
                 return
+            await self._cooldown()
             result = await asyncio.to_thread(self.backend.start)
             self.agent_moves += 1
             await self._after_turn(None, result, by="agent", label="RESTART")
+            self._last_action_at = time.monotonic()
             return
+        await self._cooldown()
         self.agent_moves += 1
         result = await asyncio.to_thread(self.backend.send, cmd)
         await self._after_turn(cmd, result, by="agent")
+        self._last_action_at = time.monotonic()
+
+    async def _cooldown(self) -> None:
+        """A floor on how fast the agent may act, in every mode.
+
+        Distinct from cfg.delay, which only paces auto mode: this also applies to
+        approved moves in step mode, so the agent can never run ahead of the
+        player's ability to watch or interrupt it.
+        """
+        secs = float(self.cfg.cooldown or 0)
+        if secs <= 0:
+            return
+        while self._stop_reason is None:
+            remaining = secs - (time.monotonic() - self._last_action_at)
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
 
     async def _run_player_command(self, cmd: str) -> None:
         cmd = cmd.strip()
