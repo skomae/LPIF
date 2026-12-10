@@ -189,6 +189,24 @@ kbd {
   border-radius: 999px; padding: 2px 8px; color: #aab3c5;
 }
 
+/* ---------- save slots ---------- */
+.slots { display: grid; gap: 6px; }
+.slot {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto;
+  gap: 6px;
+  align-items: center;
+  font: 12px var(--mono);
+}
+.slot b { color: var(--accent); font-weight: 500; }
+.slot-info {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot .mini { padding: 2px 7px; font-size: 11px; }
+
 /* ---------- dialogs ---------- */
 .sheet {
   border: 1px solid var(--line); border-radius: 14px;
