@@ -67,6 +67,36 @@ export function observation({ gameText, stateText, playerMessages, warnings }) {
   return parts.join('\n\n');
 }
 
+/**
+ * Every top-level {...} span in a string. Models that think out loud wrap the object in
+ * prose, and some emit a stray trailing brace (`{...} }`) that defeats first-{-to-last-}
+ * slicing. Scanning for balanced braces survives both.
+ */
+function jsonCandidates(text) {
+  const out = [];
+  let depth = 0, start = -1, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start >= 0) { out.push(text.slice(start, i + 1)); start = -1; }
+      }
+    }
+  }
+  return out;
+}
+
 /** Pull the first JSON object out of a model reply, tolerating fencing and prose. */
 export function parseAction(reply) {
   if (!reply || !reply.trim()) return { error: 'empty reply' };
@@ -78,10 +108,18 @@ export function parseAction(reply) {
 
   let obj = tryParse(text);
   if (!obj) {
-    // Find the outermost {...} and try that.
-    const start = text.indexOf('{');
-    const end = text.lastIndexOf('}');
-    if (start >= 0 && end > start) obj = tryParse(text.slice(start, end + 1));
+    const candidates = jsonCandidates(text);
+    // Prefer the object that actually carries a command; fall back to any object.
+    for (const c of candidates) {
+      const parsed = tryParse(c);
+      if (parsed && typeof parsed === 'object' && (parsed.command ?? parsed.cmd ?? parsed.action)) { obj = parsed; break; }
+    }
+    if (!obj) {
+      for (const c of candidates) {
+        const parsed = tryParse(c);
+        if (parsed && typeof parsed === 'object') { obj = parsed; break; }
+      }
+    }
   }
 
   if (obj && typeof obj === 'object') {
@@ -98,15 +136,16 @@ export function parseAction(reply) {
   // Fallback: a bare command line, e.g. the model just wrote "take lamp".
   const line = text.split('\n').map((l) => l.trim()).filter(Boolean).pop() || '';
   const cleaned = line.replace(/^[>*\-\s]+/, '').replace(/^["'`]|["'`]$/g, '').trim();
-  if (cleaned && cleaned.length <= 80 && /^[a-z0-9]/.test(cleaned.toLowerCase())) {
+  // A line that still contains JSON punctuation is the tail of a broken object, not a command.
+  if (cleaned && cleaned.length <= 80 && /^[a-z0-9]/.test(cleaned) && !/[{}"`:]/.test(cleaned)) {
     return { command: cleaned, why: '', notes: null, subgoal: null, fallback: true };
   }
   // Last resort: dig a command out of prose. A small model rambles, but if it says
-  // "I take out my knife" anywhere, "take out" is still a legal move.
-  const VERBS = 'look|examine|take|grab|get|drop|put|open|close|read|eat|drink|inventory|wait'
-    + '|north|south|east|west|up|down|enter|exit|push|pull|climb|unlock|lock|listen|smell'
-    + '|search|give|ask|say|jump|throw|wear|remove';
-  const salvage = text.match(new RegExp(`\\b(${VERBS})\\b(?:\\s+(?:the|a|an|my|out)\\s+([a-z][a-z'-]{1,16}))?`, 'i'));
+  // "I take out my knife" anywhere, "take out" is still a legal move. A regex literal,
+  // because an escaped string here is one layer too many and silently stops matching.
+  const salvage = text.match(
+    /\b(look|examine|take|grab|get|drop|put|open|close|read|eat|drink|inventory|wait|north|south|east|west|up|down|enter|exit|push|pull|climb|unlock|lock|listen|smell|search|give|ask|say|jump|throw|wear|remove)\b(?:\s+(?:the|a|an|my|out)\s+([a-z][a-z'-]{1,16}))?/i,
+  );
   if (salvage) {
     const cmd = `${salvage[1]}${salvage[2] ? ' ' + salvage[2] : ''}`.toLowerCase();
     return { command: cmd, why: '', notes: null, subgoal: null, fallback: true, salvaged: true };
@@ -360,6 +399,7 @@ export class Agent {
 
     this.h.onThinkingStart?.();
     let reply = '';
+    let thought = '';
     this.abort = new AbortController();
     try {
       const out = await chat(providerConfig(this.settings), {
@@ -370,12 +410,26 @@ export class Agent {
           reply += piece;
           this.h.onThinkingDelta?.(piece);
         },
+        // Chain of thought goes to the live trace, never into `reply`.
+        onThought: (piece) => {
+          thought += piece;
+          this.h.onThinkingDelta?.(piece);
+        },
       });
       this.usage.calls++;
       this.usage.in += out.usage.in || 0;
       this.usage.out += out.usage.out || 0;
       this.h.onUsage?.(this.usage);
       if (!reply) reply = out.text || '';
+      if (!reply) {
+        // A thinking model that spent the whole budget reasoning answered nothing. Its
+        // reasoning often already contains the command, so look there before failing.
+        const seen = out.reasoning || thought;
+        if (seen) {
+          this.h.onInfo?.({ level: 'warn', text: 'The model spent its reply thinking and never answered; looking for a command in its reasoning.' });
+          reply = seen;
+        }
+      }
       if (!reply) return { error: 'the model returned nothing' };
       this.history.push({ role: 'assistant', content: reply });
       return parseAction(reply);
