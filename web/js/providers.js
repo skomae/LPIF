@@ -204,7 +204,7 @@ export async function listModels(p, signal) {
  * One completion. Streams text through onDelta when the provider supports it.
  * Returns { text, usage }.
  */
-export async function chat(p, { system, messages, onDelta, signal, maxTokens = 2000 }) {
+export async function chat(p, { system, messages, onDelta, onThought, signal, maxTokens = 2000 }) {
   if (p.kind === 'wasm') {
     const out = await wasmChat(p.wasmSpec || wasmModel(p.model), {
       system, messages, onDelta, maxTokens: Math.min(maxTokens, 160), temperature: p.temperature,
@@ -212,12 +212,12 @@ export async function chat(p, { system, messages, onDelta, signal, maxTokens = 2
     return out;
   }
   if (!p.model) throw new Error('No model id set — open the model settings and pick one.');
-  if (p.kind === 'anthropic') return chatAnthropic(p, { system, messages, onDelta, signal, maxTokens });
+  if (p.kind === 'anthropic') return chatAnthropic(p, { system, messages, onDelta, onThought, signal, maxTokens });
   if (p.kind === 'google') return chatGoogle(p, { system, messages, onDelta, signal, maxTokens });
-  return chatOpenAI(p, { system, messages, onDelta, signal, maxTokens });
+  return chatOpenAI(p, { system, messages, onDelta, onThought, signal, maxTokens });
 }
 
-async function chatOpenAI(p, { system, messages, onDelta, signal, maxTokens }) {
+async function chatOpenAI(p, { system, messages, onDelta, onThought, signal, maxTokens }) {
   const build = (withUsage) => ({
     model: p.model,
     temperature: p.temperature,
@@ -244,17 +244,25 @@ async function chatOpenAI(p, { system, messages, onDelta, signal, maxTokens }) {
   if (!res.ok) throw fail(res, await res.text());
 
   let text = '';
+  let reasoning = '';
   const usage = { in: 0, out: 0 };
   await readSSE(res, (j) => {
     const d = j.choices?.[0]?.delta;
     const piece = typeof d?.content === 'string' ? d.content : '';
+    // Thinking models (Qwen3.5 on MLX via oMLX, DeepSeek, ...) stream the chain of thought
+    // in reasoning_content and only then the answer in content. Keep them apart: the
+    // reasoning must never be parsed as a command, but it is the only thing that arrived
+    // when the model runs out of tokens before it answers.
+    const think = typeof d?.reasoning_content === 'string' ? d.reasoning_content
+      : typeof d?.reasoning === 'string' ? d.reasoning : '';
+    if (think) { reasoning += think; onThought?.(think); }
     if (piece) { text += piece; onDelta?.(piece); }
     if (j.usage) { usage.in = j.usage.prompt_tokens || usage.in; usage.out = j.usage.completion_tokens || usage.out; }
   });
-  return { text, usage };
+  return { text, usage, reasoning };
 }
 
-async function chatAnthropic(p, { system, messages, onDelta, signal, maxTokens }) {
+async function chatAnthropic(p, { system, messages, onDelta, onThought, signal, maxTokens }) {
   const body = {
     model: p.model,
     max_tokens: maxTokens,
@@ -269,15 +277,19 @@ async function chatAnthropic(p, { system, messages, onDelta, signal, maxTokens }
   if (!res.ok) throw fail(res, await res.text());
 
   let text = '';
+  let reasoning = '';
   const usage = { in: 0, out: 0 };
   await readSSE(res, (j) => {
     if (j.type === 'content_block_delta' && j.delta?.type === 'text_delta') {
       text += j.delta.text; onDelta?.(j.delta.text);
     }
+    if (j.type === 'content_block_delta' && j.delta?.type === 'thinking_delta') {
+      reasoning += j.delta.thinking; onThought?.(j.delta.thinking);
+    }
     if (j.type === 'message_start' && j.message?.usage) usage.in = j.message.usage.input_tokens || 0;
     if (j.type === 'message_delta' && j.usage) usage.out = j.usage.output_tokens || 0;
   });
-  return { text, usage };
+  return { text, usage, reasoning };
 }
 
 async function chatGoogle(p, { system, messages, onDelta, signal, maxTokens }) {
