@@ -20,8 +20,12 @@ from .base import GameBackend, ReplayMixin, TurnResult, clean_output, detect_end
 # Ready-made command lines. {story} and {seed} are filled in.
 PRESETS: dict[str, str] = {
     "dfrotz": "dfrotz -m -q -p -w 100 -s {seed} {story}",
-    "glulxe-cheapglk": "glulxe -rngseed {seed} {story}",
+    # Must be a CheapGlk build: an ncurses glulxe prints nothing over a pipe.
+    "glulxe-cheapglk": "glulxe-cheapglk {story}",
+    "glulxe": "glulxe {story}",
     "frob": "frob -i plain -s {seed} {story}",
+    "scottfree": "scottfree {story}",
+    "alan": "alan {story}",
 }
 
 
