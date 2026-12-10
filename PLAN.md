@@ -18,6 +18,10 @@ A terminal app (TUI) where a Claude agent plays a classic text adventure
   sent to the agent every turn. You and the agent always see the same thing.
 - **Many game formats** through one interpreter interface: Z-machine first, then Glulx,
   with room for TADS and Hugo.
+- **Any model.** Claude, or local models through Ollama, LM Studio, llama.cpp, vLLM and
+  other OpenAI-compatible servers.
+- **Benchmark mode.** Run several models on the same games with the same move budget
+  and compare scores, so new models can be tested as they come out.
 
 ## 2. Architecture
 
@@ -30,9 +34,10 @@ A terminal app (TUI) where a Claude agent plays a classic text adventure
 └───────────────▲──────────────────────────────▲────────────────┘
                 │ events (asyncio queue)       │
         ┌───────┴────────┐            ┌────────┴────────┐
-        │  Orchestrator  │◄──────────►│   Agent (Claude) │
-        │ (turn loop,    │  tool calls│  Messages API    │
-        │  modes, saves) │            │  manual loop     │
+        │  Orchestrator  │◄──────────►│   Agent loop     │
+        │ (turn loop,    │  actions   │  ModelProvider:  │
+        │  modes, saves, │            │  claude | ollama │
+        │  bench runner) │            │  | openai-compat │
         └───────┬────────┘            └─────────────────┘
                 │ GameBackend interface
    ┌────────────┼──────────────┬─────────────────┐
@@ -80,33 +85,83 @@ GameState: room, room_description, inventory[], score, max_score, moves,
 - The same snapshot is drawn in the state panel and sent, as compact text,
   in each tool result to the agent.
 
-### 2.3 Agent (`agent.py`): Claude through the Anthropic Python SDK
+### 2.3 Agent and model providers (`agent.py`, `providers/`)
 
-**Messages API with our own loop.** Managed Agents is the other option, but this agent is
-interactive: it pauses, steps one move at a time, and lets the user approve or take over.
-It also has to drive a local interpreter process. Our own loop fits that best.
+The agent loop is the same for every model. Only the provider changes.
+One loop, one prompt, one set of tools: that keeps a benchmark fair.
 
-- Model: `claude-opus-5-5` by default, chosen with `--model` (a cheaper Sonnet or Haiku helps on long runs).
-- `thinking: {type: "adaptive", display: "summarized"}`, so the reasoning
-  summary can be streamed into the "thinking" pane. `output_config.effort` can be changed (default `medium`).
-- Responses stream, so thoughts appear as they are generated.
-- Server-side refusal `fallbacks` are on (so a false-positive refusal on game violence doesn't stop a run).
-- **Tools** (`strict: true`, `tool_choice: auto` plus a prompt instruction to always act through a tool):
-  - `game_command(command, rationale)`: sends one command; the result is the new game text plus the state snapshot
-  - `update_notes(notes)`: rewrites the agent's scratchpad
-  - `set_subgoal(subgoal)`: shows the agent's current sub-plan in the UI
-  - `save_game(slot)` / `restore_game(slot)`: lets the agent back out of deaths
-    (can be turned off for "honest" play)
-- **User guidance** goes in as a message added between turns ("Player says: …").
-  A goal change goes in as a mid-conversation `system` message, which keeps the prompt cache.
-- **Long games** (hundreds of moves): the conversation is append-only, so prompt
-  caching works and saved reasoning stays valid. Server-side **compaction**
-  (`compact-2026-01-12`) summarizes old turns. The notes, map and full state are
-  re-sent every turn, so nothing important depends on old history.
-- **Guards**: maximum moves per run, a cost/token budget shown live in the status bar,
-  loop detection (same command more than 3 times with no state change leads to a gentle nudge).
+```python
+class ModelProvider(Protocol):
+    async def step(self, ctx: AgentContext) -> AsyncIterator[AgentEvent]
+        # yields ThinkingDelta / TextDelta / Action(tool, args) / Usage / Error
+    capabilities: set[str]   # {"native_tools", "reasoning_stream", "prompt_cache", "compaction", ...}
+    context_window: int
+```
 
-### 2.4 Orchestrator (`session.py`)
+| Provider | Covers | Talks to |
+|---|---|---|
+| `claude` | Claude models | Anthropic Python SDK (Messages API) |
+| `ollama` | Ollama | Ollama's native `/api/chat` (has `think`, `format` JSON schema, `num_ctx`) |
+| `openai-compat` | LM Studio, llama.cpp `llama-server`, vLLM, SGLang, LocalAI, Jan, OpenRouter and other hosted APIs | OpenAI-style `/v1/chat/completions` at any `base_url` |
+
+Models are chosen with one string, e.g. `--model claude:claude-opus-5-5`,
+`--model ollama:qwen3:14b`, `--model lmstudio:gemma-3-27b`. Names like `lmstudio` are presets
+in `models.toml` (provider, `base_url`, context size, protocol, price per token or 0).
+A new model that comes out is one line in that file.
+
+**Action protocol.** The agent always does the same five things: `game_command(command, rationale)`,
+`update_notes`, `set_subgoal`, `save_game`, `restore_game`. Models can send them in three ways:
+
+1. `tools`: native tool calling (Claude, and local models that do it well)
+2. `json`: the model must answer with one JSON object, forced by a JSON schema (Ollama `format`, `response_format` on OpenAI-compatible servers)
+3. `text`: plain lines like `THINK: …` / `COMMAND: open mailbox`, parsed leniently (works with any model, even tiny ones)
+
+The default is `auto`: try `tools`, and switch down a level if the model keeps getting it wrong.
+Every parse failure is counted, because "can it follow the protocol" is itself a benchmark result.
+
+**Showing thinking.** Every provider's reasoning is turned into the same thinking events for the pane:
+- Claude: adaptive thinking with `display: "summarized"`
+- Ollama: the `thinking` field (`think: true`)
+- OpenAI-compatible servers: the `reasoning_content` field, or `<think>…</think>` tags in the text, split out
+- Models with no reasoning: the `rationale` they write for each command
+
+**Context (memory).** Local models often have 8–32K context, so memory doesn't depend on the provider:
+every turn the agent gets the goal, the notes, the map and the state snapshot, plus the last *N* turns
+of game text (*N* fits the model's context window). Older turns fall out of the window.
+For Claude we can instead keep the full conversation and use prompt caching
+plus server-side compaction (`compact-2026-01-12`), which is cheaper and keeps more detail.
+Both are options of `--memory window|full`.
+
+**Claude settings:** default model `claude-opus-5-5`; `thinking: {type: "adaptive", display: "summarized"}`;
+`output_config.effort` can be changed (default `medium`); streaming; server-side refusal `fallbacks` on
+(so a false-positive refusal on game violence doesn't stop a run); `tool_choice: auto` plus `strict: true`
+tools. User guidance goes in as a message between turns; a goal change goes in as a mid-conversation
+`system` message, which keeps the prompt cache.
+
+**Local settings:** `temperature` and `seed` set for repeatable runs; `num_ctx` set from `models.toml`
+(Ollama's default context is small); timeouts long enough for slow hardware; we show tokens/second instead of cost.
+
+**Guards (all providers):** maximum moves per run, a token/cost budget shown live in the status bar,
+loop detection (same command more than 3 times with no state change leads to a gentle nudge).
+
+### 2.4 Benchmark (`bench.py`)
+
+For testing new models as they come out:
+
+```
+ifagent bench --models ollama:qwen3:14b,lmstudio:gemma-3-27b,claude:claude-opus-5-5 \
+              --games games/advent.z5,games/zork1.z5 --moves 250 --runs 3
+```
+
+- Runs headless, same prompt, same tools, same move budget, same game seed for every model.
+- Per run it records: score / max score, rooms found, distinct items picked up, moves used,
+  invalid or unrecognized commands, protocol failures, deaths, tokens in/out, wall time,
+  tokens/second, cost.
+- Writes `bench/<date>/results.jsonl` and a summary table (best, mean and spread per model per game),
+  and keeps each run's full transcript so you can watch exactly where a model got stuck.
+- `ifagent bench --compare` puts runs side by side: a simple leaderboard in the terminal.
+
+### 2.5 Orchestrator (`session.py`)
 
 Modes, switched with keys or `:` commands:
 
@@ -123,7 +178,7 @@ to the agent. `:goal …`, `:save`, `:restore`, `:mode step`, `:notes`, `:map`, 
 Everything is logged to `runs/<timestamp>/transcript.jsonl` (game I/O, thinking,
 tool calls, token usage) so runs can be replayed and compared.
 
-### 2.5 TUI (`tui.py`): Textual
+### 2.6 TUI (`tui.py`): Textual
 
 - Left: game transcript (styled like a classic terminal)
 - Middle: thinking and rationale stream, tool calls highlighted
@@ -135,12 +190,14 @@ tool calls, token usage) so runs can be replayed and compared.
 
 ```
 if-agent/
-  pyproject.toml          # anthropic, textual, jericho (optional extra)
+  pyproject.toml          # anthropic, openai, httpx, textual, jericho (optional extra)
   README.md
+  models.toml             # model presets: provider, base_url, context size, protocol, price
   ifagent/
-    cli.py                # `ifagent play story.z5 --goal "..." --mode step`
-    session.py  agent.py  state.py  automap.py  prompts.py  tui.py  log.py
-    backends/ base.py jericho_backend.py remglk_backend.py dumb_backend.py
+    cli.py                # `ifagent play story.z5 --model ollama:qwen3:14b --goal "..." --mode step`
+    session.py  agent.py  state.py  automap.py  prompts.py  tui.py  log.py  bench.py
+    backends/  base.py jericho_backend.py remglk_backend.py dumb_backend.py
+    providers/ base.py claude.py ollama.py openai_compat.py protocol.py  # protocol = tools/json/text parsing
   games/                  # gitignored; user puts story files here
   tests/                  # backend tests against a free test game, agent loop with a fake model
 ```
@@ -149,12 +206,14 @@ if-agent/
 
 1. **Interpreter layer + manual play.** Jericho backend and dumb-terminal backend,
    `GameState`, auto-map, a plain CLI where *you* play. Test with Colossal Cave Adventure (`advent.z5`, free).
-2. **Headless agent.** Claude loop with tools, notes, goals, logging, budget/move limits.
-   Prints to stdout. Done when it makes real progress in Advent on its own.
+2. **Headless agent, every provider.** The agent loop with the provider interface and all three
+   providers (Claude, Ollama, OpenAI-compatible), the three action protocols, notes, goals, logging,
+   budget/move limits. Prints to stdout. Done when Claude and at least one local model make real
+   progress in Advent on their own.
 3. **Textual TUI.** The three panes, streamed thinking, modes, user instructions, take-over.
 4. **More formats.** RemGlk backend for Glulx / Inform 7 games, and bocfel as a second Z-machine path.
-5. **Polish.** Replay viewer, cost dashboard, a small benchmark that compares models
-   and effort levels by score per dollar across a few games.
+5. **Benchmark.** `ifagent bench`, results files, leaderboard, replay viewer.
+   (Can move ahead of phase 3 or 4 if testing models matters most to you.)
 
 ## 5. Game files
 
@@ -166,6 +225,9 @@ on whatever copy they have).
 
 1. Python + Textual OK? (The repo is already Python.)
 2. Put it in this repo under `if-agent/`, or in its own repo?
-3. Default model and budget: Opus 5.5 at medium effort, or something cheaper by default?
+3. Default model: Claude Opus 5.5, or a local model (so it costs nothing out of the box)?
+6. Which local servers do you run: just Ollama, or also LM Studio / llama.cpp / vLLM? And roughly what
+   hardware (that sets sensible default context sizes and timeouts)?
+7. Should the benchmark come before the full TUI?
 4. Should the agent be allowed to save/restore, or must it play "for real"?
 5. Formats for v1: Z-machine only first (covers Zork, Adventure, Inform 6), then Glulx in phase 4?
