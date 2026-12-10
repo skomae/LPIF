@@ -84,6 +84,21 @@ function spawn() {
     else if (msg.type === 'done') { pending.delete(msg.id); entry.resolve({ text: msg.text, usage: msg.usage || { in: 0, out: 0 } }); }
     else if (msg.type === 'error') { pending.delete(msg.id); entry.reject(new Error(msg.message)); }
   });
+
+  // A worker that dies (out of memory mid-download, a syntax error, an import that fails) sends
+  // nothing at all, so without this every pending promise waits forever and the panel sits at
+  // "Downloading tokenizer.json — 100%" as if it were working. Fail them loudly instead.
+  const failAll = (why) => {
+    worker = null;
+    for (const [id, entry] of pending) {
+      pending.delete(id);
+      entry.reject(new Error(why));
+    }
+  };
+  worker.addEventListener('error', (ev) => {
+    failAll(ev.message || 'the model worker crashed (out of memory is the usual reason)');
+  });
+  worker.addEventListener('messageerror', () => failAll('the model worker sent an unreadable message'));
   return worker;
 }
 
