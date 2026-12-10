@@ -54,7 +54,8 @@ class HeadlessPrinter:
             s = ev.summary
             score = f"{s['score']}" + (f"/{s['max_score']}" if s.get("max_score") else "")
             self.c.print(f"\n[bold]Finished: {escape(ev.reason)}[/]  score {score}, rooms {s['rooms']}, "
-                         f"moves {s['agent_moves']}, deaths {s['deaths']}, model calls {s['model_calls']}, "
+                         f"moves {s['agent_moves']}, deaths {s['deaths']}, restores {s.get('restores', 0)}, "
+                         f"model calls {s['model_calls']}, "
                          f"tokens {s['tokens_in']}→{s['tokens_out']}, ${s['cost_usd']:.4f}")
             if s.get("log_dir"):
                 self.c.print(f"[dim]Log: {s['log_dir']}[/]")
