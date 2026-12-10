@@ -99,6 +99,13 @@ Persistent storage is requested on demand (`keep downloads`); until the browser 
 a large download can be evicted under pressure. The panel shows usage, quota and which models
 are cached.
 
+The download meter counts **bytes across every file**, because progress arrives per file and
+restarts at zero for each one — the old bar tracked a single file, so it sat at
+"tokenizer.json — 100%" for the entire weight download and looked hung. It also says how many
+megabytes are in, warns after 25 s without a new byte, checks the browser's quota before starting
+(a phone can offer less than the model needs), and the worker itself now reports its own death:
+a worker that crashes used to leave the promise pending forever, showing a frozen 100%.
+
 ## Voice input
 
 Turn on **Dictate commands** and a microphone button appears next to the command box: record,

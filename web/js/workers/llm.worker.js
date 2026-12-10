@@ -33,9 +33,12 @@ async function build(repo, prefer, notify) {
         progress_callback: (p) => {
           if (!p) return;
           if (p.status === 'progress' && p.total) {
-            notify({ type: 'progress', file: p.file, pct: Math.round((p.loaded / p.total) * 100) });
+            notify({ type: 'progress', file: p.file, loaded: p.loaded, total: p.total,
+                     pct: Math.round((p.loaded / p.total) * 100) });
           } else if (p.status === 'done' && p.file) {
-            notify({ type: 'progress', file: p.file, pct: 100 });
+            notify({ type: 'progress', file: p.file, loaded: p.total || 0, total: p.total || 0, pct: 100 });
+          } else if (p.status === 'initiate' && p.file) {
+            notify({ type: 'progress', file: p.file, loaded: 0, total: 0, pct: 0 });
           }
         },
       });
