@@ -129,7 +129,7 @@ class IFAgentApp(App):
             game.write(Text.from_markup(
                 f"\n[bold]Finished: {escape(ev.reason)}[/] · score {s['score']}"
                 f"{'/' + str(s['max_score']) if s.get('max_score') else ''} · rooms {s['rooms']} · "
-                f"moves {s['agent_moves']} · ${s['cost_usd']:.4f}"
+                f"moves {s['agent_moves']} · restores {s.get('restores', 0)} · ${s['cost_usd']:.4f}"
                 + (f"\n[dim]Log: {escape(s['log_dir'])}[/]" if s.get("log_dir") else "")
                 + "\n[dim]Ctrl+Q to quit.[/]"))
         elif isinstance(ev, ModeChanged):
@@ -163,7 +163,7 @@ class IFAgentApp(App):
             f"[b]Goal[/b] {escape(s.goal)}\n"
             f"[b]Subgoal[/b] {escape(s.subgoal or '—')}\n\n"
             f"[b]Room[/b] [yellow]{escape(s.room or '?')}[/]\n"
-            f"[b]Score[/b] {score}   [b]Moves[/b] {s.moves}   [b]Deaths[/b] {s.deaths}\n")
+            f"[b]Score[/b] {score}   [b]Moves[/b] {s.moves}   [b]Deaths[/b] {s.deaths}   [b]Restores[/b] {s.restores}\n")
         inv = Text.from_markup("[b]Inventory[/b]\n" + (
             "\n".join(f"  • {escape(i)}" for i in s.inventory) if s.inventory
             else ("  (empty)" if s.inventory_from_game else "  (unknown until the AI checks)")) + "\n")
