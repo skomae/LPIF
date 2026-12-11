@@ -348,11 +348,22 @@ class Session:
             await self._restore(action.slot)
             return
         cmd = action.command.strip()
-        word = cmd.lower().split()[0] if cmd else ""
+        parts = cmd.split()
+        word = parts[0].lower() if parts else ""
+        # "save a" / "restore a" typed as commands mean *our* slots, exactly as in the browser app.
+        # The bare verbs stay blocked so the game's own SAVE cannot be used to dodge the token rule.
+        if word in ("save", "restore") and len(parts) == 2:
+            if word == "save":
+                await self._save(parts[1].lower())
+            else:
+                await self._restore(parts[1].lower())
+            return
         if word in BLOCKED and not (word == "undo" and self.saves.mode == "unlimited"):
+            have = ", ".join(self.saves.slots) or "none yet"
             self._pending_text.append(
                 f"> {cmd}\n[ifagent] '{word.upper()}' is handled outside the game here."
-                + (" Use the save_game / restore_game tools." if self.saves.enabled else " Saving is turned off."))
+                + (f" Use save_game / restore_game, or type 'save <slot>' / 'restore <slot>'."
+                   f" Slots: {have}." if self.saves.enabled else " Saving is turned off."))
             self.emit(Info(f"Blocked meta-command: {cmd}", "warn"))
             return
         if word == "restart" and cmd.lower() in ("restart", "restart game"):
@@ -436,7 +447,7 @@ class Session:
             where = f' It is asking: "{ask}"' if ask else ""
             self._warnings.append(
                 f"The game has ended.{where} Answer that prompt — RESTART plays again"
-                + (", RESTORE returns to a save" if self.saves.enabled else "")
+                + (", or restore one of your save points with restore_game" if self.saves.enabled else "")
                 + ". Nothing else will be accepted until you do.")
         if cmd and by == "agent":
             self._check_loops(cmd, result.text)
