@@ -3,7 +3,7 @@
 // Bump CACHE when shipping a change — an old worker otherwise serves old code
 // for a load, which looks exactly like "the deploy did nothing".
 
-const CACHE = 'lpif-v29';
+const CACHE = 'lpif-v30';
 // Story files are large and never change, so they live in their own cache: a deploy replaces the
 // shell and must not throw away every game the player has already downloaded for offline use.
 const GAMES = 'lpif-games';
@@ -17,6 +17,7 @@ const SHELL = [
   'js/agent.js',
   'js/layout.js',
   'js/splitter.js',
+  'js/loops.js',
   'js/notebook.js',
   'js/inventory.js',
   'js/digest.js',

@@ -7,14 +7,13 @@ The UI (TUI or headless printer) subscribes to events and calls the control meth
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import prompts
+from . import loops, prompts
 from .backends import GameBackend, TurnResult
 from .backends.base import menu_prompt, modal_screen
 from .log import RunLog
@@ -164,9 +163,12 @@ class Session:
         self._awaiting_more = False
         self._announced_limit: int | None = None
         self._consecutive_failures = 0
-        self._recent: list[str] = []
-        self._recent_out: list[str] = []      # game output, whatever we typed
-        self._warned_out: set[str] = set()     # prompts we have already complained about
+        # The last agent turns, for the repetition guard (loops.py); player turns are not in it.
+        self._loop_turns: list[dict] = []
+        self._loop_level = 0
+        self._loop_room: str | None = None
+        self._loop_score: int | None = None
+        self._warned_out: set[str] = set()     # notes we have already given, so they are not repeated
         self._unknown_streak = 0
         self._modal_escapes = 0                # help menus / pagers we have had to close
         self._menu: str | None = None          # the end-of-game question, once we have seen it
@@ -688,27 +690,40 @@ class Session:
         self.emit(Info(f"The game did not accept '{cmd}'.", "warn"))
 
     def _check_loops(self, cmd: str, text: str) -> None:
-        key = hashlib.sha1(f"{self.state.room}|{cmd.lower()}|{text}".encode()).hexdigest()
-        self._recent = (self._recent + [key])[-6:]
-        if self._recent.count(key) >= 3:
-            self._warnings.append(f"You have tried '{cmd}' here several times with the same result. Try something different.")
+        """Tell the model when it is repeating itself — and, at ten turns, tell it to stop.
 
-        # The same *answer* whatever was typed is a prompt we are not speaking: a death menu, a
-        # y/n question, a "press SPACE". Hashing room+command+text misses it, because every guess
-        # is a different command. A live session spent ninety turns here.
-        said = (text or "").strip().lower()[:400]
-        if said:
-            self._recent_out = (self._recent_out + [said])[-6:]
-            if self._recent_out.count(said) >= 3 and said not in self._warned_out:
-                self._warned_out.add(said)
-                first = next((l.strip() for l in text.splitlines() if l.strip()), said)
-                ask = menu_prompt(text)
-                hint = f' It is asking: "{ask}"' if ask else ""
-                self._warnings.append(
-                    f"The game gives the same answer whatever you type: \"{first[:120]}\".{hint} "
-                    "Typing another guess will not help — answer the question it is showing, "
-                    "or say what you are stuck on.")
-                self.emit(Info("Stuck on a prompt: repeating guesses will not clear it.", "warn"))
+        The detection lives in loops.py (mirrored by web/js/loops.js) because the old key here —
+        room + command + the whole answer, hashed — could not see a game that appends a random
+        sentence to the same answer, and never noticed A, B, A, B at all.
+        """
+        # A new room or a point is the game saying something changed; a loop is only a loop while
+        # nothing does.
+        if self.state.room != self._loop_room or self.state.score != self._loop_score:
+            self._loop_turns = []
+            self._loop_level = 0
+        self._loop_room, self._loop_score = self.state.room, self.state.score
+        self._loop_turns = (self._loop_turns + [{"cmd": cmd, "text": text or ""}])[-12:]
+
+        note = loops.repeat_note(self._loop_turns)
+        if note:
+            self._warnings.append(note["text"])
+            if note["level"] > self._loop_level:
+                self._loop_level = note["level"]
+                said = (f"{note['count']} turns of '{note['cmd']}' with the same answer — the model "
+                        "has been told to do something else.") if note["level"] >= 3 else \
+                       f"The model is repeating itself: {note['count']} turns of '{note['cmd']}'."
+                self.emit(Info(said, "warn" if note["level"] < 3 else "error"))
+
+        # The same *answer* to different commands is a prompt we are not speaking: a death menu, a
+        # y/n question, a "press SPACE". Repeating a guess cannot clear it.
+        lock = loops.answer_lock_note(self._loop_turns)
+        if lock and lock["text"] not in self._warned_out:
+            self._warned_out.add(lock["text"])
+            ask = menu_prompt(text)
+            hint = f' It is asking: "{ask}"' if ask else ""
+            self._warnings.append(lock["text"].replace("or type RESTART.", f"or type RESTART.{hint}"))
+            self.emit(Info("Stuck on a prompt: repeating guesses will not clear it.", "warn"))
+
 
         if self.agent_moves - self._last_progress_move >= self.cfg.stall_moves:
             self._last_progress_move = self.agent_moves

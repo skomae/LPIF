@@ -52,6 +52,25 @@ and swapping it out to read one more room description was the wrong trade.
 - The composer is sized in `dvh`, with a `visualViewport` fallback and `interactive-widget=resizes-content`,
   so a phone keyboard shrinks the stage instead of covering the input.
 
+## The repeat guard
+
+A run mostly dies by repetition: the same command, the same answer, every turn reasonable on its
+own. `js/loops.js` watches the agent's own turns (never the player's) and puts a note in the next
+observation:
+
+- **3 turns** — suggests: quotes the answer, offers a different approach.
+- **6 turns** — insists: waiting will not change it; here is what to look at.
+- **10 turns** — instructs: *stop typing that command* and do something else, naming the alternatives.
+
+It counts **containment** of character trigrams, not equality, so a game that appends a random
+sentence to the same answer still counts (Lost Pig's minivan is the test case), and it detects
+**A, B, A, B** — pacing between two rooms — as one pattern repeated. History clears on a new room or a
+point. A second check catches the opposite failure: three *different* commands getting one answer is a
+prompt nobody is answering, not a loop.
+
+Drive it with `tools/mock-llm.py --always look --log-prompt`; the mock prints the `NOTE:` lines it
+receives, which is how the tests prove the model is actually being told.
+
 ## The trick that makes it agent-playable
 
 `zmachine` calls `io.readLine()` and **awaits** it. The adapter returns a promise that the

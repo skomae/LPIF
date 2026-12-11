@@ -7,6 +7,7 @@ import { wasmModel } from './wasm.js';
 import { Digest, endingKind, endPromptOf, isEnding, modalScreen, turnLine } from './digest.js';
 import { NOTEBOOK_MAX, applyNotebook, asItems, echoesState, renderNotebook } from './notebook.js';
 import { trackInventory } from './inventory.js';
+import { repeatNote, answerLockNote } from './loops.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -289,7 +290,13 @@ export class Agent {
     this.pendingText = [];
     this.playerMessages = [];
     this.warnings = [];
-    this.recent = [];
+    // The last few agent turns, for the repetition guard (js/loops.js). Player turns are not in it:
+    // this is about what the model chose to do again.
+    this.loopTurns = [];
+    this.loopLevel = 0;
+    this.loopRoom = null;
+    this.loopScore = null;
+    this.answerLock = '';
     this.lastProgressMove = 0;
     this.protocolFailures = 0;
     this.consecutiveFailures = 0;
@@ -858,12 +865,37 @@ export class Agent {
   }
 
   checkLoops(cmd, text) {
-    const key = `${this.room || ''}|${cmd.toLowerCase()}|${(text || '').slice(0, 120)}`;
-    this.recent = [...this.recent, key].slice(-6);
-    if (this.recent.filter((k) => k === key).length >= 3) {
-      this.warnings.push(
-        `You have tried '${cmd}' here several times with the same result. Try something different.`);
+    // A new room or a point is the game saying something changed; a loop is only a loop while it
+    // does not.
+    if (this.room !== this.loopRoom || this.score !== this.loopScore) {
+      this.loopTurns = [];
+      this.loopLevel = 0;
     }
+    this.loopRoom = this.room;
+    this.loopScore = this.score;
+    this.loopTurns = [...this.loopTurns, { cmd: String(cmd), text: String(text || '') }].slice(-12);
+
+    const note = repeatNote(this.loopTurns);
+    if (note) {
+      this.warnings.push(note.text);
+      if (note.level > this.loopLevel) {
+        this.loopLevel = note.level;
+        this.h.onInfo?.({
+          level: note.level >= 3 ? 'error' : 'warn',
+          text: note.level >= 3
+            ? `${note.count} turns of '${note.cmd}' — the AI has been told to do something else.`
+            : `The AI is repeating itself: ${note.count} turns of '${note.cmd}', same answer.`,
+        });
+      }
+    }
+
+    const lock = answerLockNote(this.loopTurns);
+    if (lock && lock.text !== this.answerLock) {
+      this.answerLock = lock.text;
+      this.warnings.push(lock.text);
+      this.h.onInfo?.({ level: 'warn', text: 'The game gives the same answer whatever the AI types.' });
+    }
+
     const stall = this.settings.stallMoves || 40;
     if (this.agentMoves - this.lastProgressMove >= stall) {
       this.lastProgressMove = this.agentMoves;

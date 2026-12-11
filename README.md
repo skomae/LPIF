@@ -93,6 +93,12 @@ budget the size of the one it started with (400 by default, so 400 → 800 → 1
 puzzle instead of being thrown away at the best part. `--headless` and `bench` still stop at the limit:
 nobody is there to ask, and their budgets have to stay comparable.
 
+A run also usually dies by repetition, so the model is told when it is doing that (`ifagent/loops.py`,
+mirrored by `web/js/loops.js`): three turns of the same command with the same answer — or of A, B, A, B
+— draw a suggestion; six insist; at ten it is instructed to stop typing that command and do something
+else. The comparison is trigram containment rather than equality, so a game that appends a random
+sentence to the same answer still counts.
+
 ## Saves are earned
 
 By default (`--saves earned`) the AI starts with one save token and can hold three. Saving costs a token;
