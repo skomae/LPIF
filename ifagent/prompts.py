@@ -65,7 +65,8 @@ This is one particular game, not interactive fiction in general, and parsers dif
 Older games may not know UNDO, CHECK, HINT, SEARCH or even EXAMINE; some want two-word commands
 only, some use their own nouns ("vial" where you would say "bottle"), many answer "I don't
 understand that word" or "That's not a verb I recognise" or "You can't see any such thing".
-None of that means the game is broken — it means the word is not in this game's vocabulary.
+None of that means the game is broken, and none of it tells you *why* the game refused: it could be
+the verb, the noun, the order, or the situation. Read the message it gave you.
 When that happens: try a synonym, a simpler two-word version, or the name as the game writes it,
 and ask the game itself what it knows with HELP, COMMANDS, VERBS, INFO or ABOUT (whichever it
 offers). Two rejected commands in a row is your signal to stop guessing and read the game's help.

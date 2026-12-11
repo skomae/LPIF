@@ -13,7 +13,7 @@ pytest.importorskip("jericho")
 
 async def test_tui_step_mode_and_player_input(testgame, tmp_path):
     backend = open_game(testgame, "jericho")
-    provider = ScriptedProvider(resolve_model("sonnet"), ["open mailbox", "jump", "n", "look"])
+    provider = ScriptedProvider(resolve_model("sonnet"), ["open mailbox", "jump", "n", "look", "wait", "wait"])
     session = Session(backend, provider, SessionConfig(mode="step", log_dir=str(tmp_path)), "testgame")
     app = IFAgentApp(session)
     async with app.run_test(size=(160, 45)) as pilot:
@@ -36,6 +36,16 @@ async def test_tui_step_mode_and_player_input(testgame, tmp_path):
         await until(lambda: "take key" in session.state.commands)
         await type_line(":goal find the idol")
         await until(lambda: session.state.goal == "find the idol")
+        # The player's own words have to reach the agent, or advice is a monologue. In step mode the
+        # next observation is built when the turn is approved, so approve after speaking.
+        await until(lambda: session.awaiting_approval)
+        await type_line("try the well before the shed")
+        await pilot.press("enter")
+        await until(lambda: "try the well before the shed" in "\n".join(provider.observations))
+        await until(lambda: session.awaiting_approval)
+        await type_line(":say the key opens the cellar too")
+        await pilot.press("enter")
+        await until(lambda: "the key opens the cellar too" in "\n".join(provider.observations))
         app.save_screenshot(str(tmp_path / "tui.svg"))
         svg = (tmp_path / "tui.svg").read_text()
         assert "Tool&#160;Shed" in svg or "Tool Shed" in svg

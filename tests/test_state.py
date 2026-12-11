@@ -325,3 +325,14 @@ def test_a_comma_inside_an_item_is_not_a_separator():
     # "in addition," is prose, not an item boundary; parentheses protect the torch's description.
     got = _parse_inventory("You are carrying a torch (off, and battered), a rope and a knife.")
     assert got == ["a torch (off, and battered)", "a rope", "a knife"]
+
+
+def test_asking_inventory_gives_an_answer_not_another_unknown():
+    # Typed INVENTORY, the game answered "nothing", and STATE still said "unknown — type INVENTORY
+    # to confirm", which is exactly the loop that teaches a model to keep asking.
+    s = state_with_game([])
+    s.apply("inventory", TurnResult(text="You're carrying nothing."), Facts())
+    assert s.inventory == [] and s.inventory_from_game
+    assert "empty (from the game)" in s.render()
+    s.apply("look", TurnResult(text="Tool Shed."), Facts())
+    assert s.inventory_from_game, "a look cannot change what you carry"

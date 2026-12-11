@@ -280,6 +280,9 @@ class IFAgentApp(App):
             s.set_goal(arg)
         elif cmd == "mode" and arg in ("auto", "step", "manual", "pause"):
             self.action_mode(arg)
+        elif cmd == "say" and arg:
+            # In manual mode a bare line is a game command, so advice needs a way in.
+            s.say(arg)
         elif cmd == "notes":
             s.state.notes = arg
             s.say(f"I replaced your notes with: {arg}" if arg else "I cleared your notes.")

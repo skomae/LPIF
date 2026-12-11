@@ -491,27 +491,29 @@ class Session:
         self.emit(StateChanged(self.state))
 
     def _check_vocabulary(self, cmd: str, text: str) -> None:
-        """A rejected command is a dialect problem, not a broken game.
+        """Report that the game refused the command — and stop there.
 
-        Every interpreter has its own verb list — plenty of games predate UNDO or EXAMINE, and some
-        insist on their own nouns. Without feedback the agent reads "I don't understand that word"
-        as evidence of a broken game and keeps guessing; the fix is to name what happened and point
-        at the game's own vocabulary.
+        This used to say "that word is not in this game's vocabulary", which is a diagnosis the app
+        cannot make: the refusal may be about the noun, the grammar, the object not being here, or
+        the player not being allowed to do it. A model told the verb is wrong goes hunting for
+        synonyms of a word the game knows perfectly well. So quote what the game actually said and
+        offer ways to find out more; the model can read the evidence itself.
         """
         if not looks_invalid(text):
             self._unknown_streak = 0
             return                                  # it was understood; the streak is broken
         self._unknown_streak += 1
-        word = cmd.strip().split()[0] if cmd.strip() else cmd
-        hint = (f"The game did not understand '{cmd}' — that word is not in this game's vocabulary, "
-                f"which is not the same as the game being broken. Try a synonym ('lamp' for "
-                f"'lantern'), a two-word form ('unlock door with key'), or ask the game what it "
-                f"knows: HELP, COMMANDS, VERBS, ABOUT, INFO.")
+        said = next((line.strip() for line in (text or "").splitlines() if line.strip()), "")
+        quoted = ' It said: "' + said + '"' if said else ""
+        hint = (f"The game did not accept '{cmd}'." + quoted +
+                " That can be the verb, the thing named, the order they are in, or the situation —"
+                " the game's own words are the evidence, so read them. Rephrase, try another word,"
+                " or ask what it knows: HELP, COMMANDS, VERBS, INFO.")
         if self._unknown_streak >= 2:
-            hint += (f" That is {self._unknown_streak} rejected commands in a row — stop guessing "
-                     f"verbs and type HELP or COMMANDS to see this game's own word list.")
+            hint += (f" That is {self._unknown_streak} commands refused in a row — read the game's"
+                     f" own help (HELP or COMMANDS) rather than guessing another one.")
         self._warnings.append(hint)
-        self.emit(Info(f"'{word}' was not understood by this game", "warn"))
+        self.emit(Info(f"The game did not accept '{cmd}'.", "warn"))
 
     def _check_loops(self, cmd: str, text: str) -> None:
         key = hashlib.sha1(f"{self.state.room}|{cmd.lower()}|{text}".encode()).hexdigest()

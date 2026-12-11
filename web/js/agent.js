@@ -237,6 +237,7 @@ export class Agent {
     this.notebook = [];
     this.inventory = [];          // remembered, not authoritative — see js/inventory.js
     this.inventoryStale = false;
+    this.inventoryConfirmed = false;   // the last word on it came from the game, not from us
     this.subgoal = '';
     this.rooms = [];
     this.score = null;
@@ -382,9 +383,14 @@ export class Agent {
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
       this.inventory.length
-        ? `INVENTORY (your reminder, not the game's answer — type INVENTORY to confirm` +
-          `${this.inventoryStale ? '; something may have changed it since' : ''}): ${this.inventory.join(', ')}`
-        : 'INVENTORY: (unknown — type INVENTORY to confirm)',
+        ? (this.inventoryConfirmed
+            ? `INVENTORY (the game's answer): ${this.inventory.join(', ')}` +
+              `${this.inventoryStale ? ' — something may have changed since' : ''}`
+            : `INVENTORY (your reminder, not the game's answer — type INVENTORY to confirm` +
+              `${this.inventoryStale ? '; something may have changed it since' : ''}): ${this.inventory.join(', ')}`)
+        : (this.inventoryConfirmed
+            ? 'INVENTORY: empty (the game said so)'
+            : 'INVENTORY: (unknown — type INVENTORY to confirm)'),
       ...(this.notebook.length ? [renderNotebook(this.notebook)] : []),
       `NOTES: ${this.notes || '(empty)'}`,
     ].join('\n');
@@ -671,6 +677,7 @@ export class Agent {
       this.endPrompt = null;
       this.inventory = [];
       this.inventoryStale = true;
+      this.inventoryConfirmed = false;
     } else if (isEnding(text)) {
       this.gameEnded = true;
       this.endPrompt = endPromptOf(text) || this.endPrompt;
@@ -680,6 +687,8 @@ export class Agent {
     const inv = trackInventory(this.inventory, cmd, text);
     this.inventory = inv.list;
     this.inventoryStale = inv.stale;
+    if (/^(i|inv|inventory|take inventory)$/i.test(cmd.trim())) this.inventoryConfirmed = true;
+    else if (inv.stale) this.inventoryConfirmed = false;
 
     const prefix = by === 'player' ? `> ${cmd}   (typed by the player)\n` : `> ${cmd}\n`;
     this.pendingText.push(prefix + text);
@@ -807,6 +816,7 @@ export class Agent {
     // agent discover it by watching every command get rejected.
     this.gameEnded = !!meta.gameOver;
     this.inventoryStale = true;      // the world rewound; what we were carrying may differ
+    this.inventoryConfirmed = false;
     if (this.gameEnded) {
       const why = `Slot ${label} was saved after the game had ended, so you are back at the ` +
         `end-of-game prompt and cannot play from here. Type RESTART to start again.`;
