@@ -141,3 +141,28 @@ async def test_repeating_guesses_at_a_prompt_raises_a_warning(testgame, tmp_path
     before = len(session._warnings)
     session._check_loops("exit", "Please give one of the answers above.")
     assert len(session._warnings) == before
+
+
+async def test_an_unknown_verb_is_explained_rather_than_called_a_broken_game(testgame, tmp_path):
+    # "That's not a verb I recognise" is this game's dialect, not a fault. Without being told, a
+    # model reads a run of refusals as a broken interpreter and starts typing RESTART.
+    session, provider, _ = make(testgame, ["florb the key", "look"], tmp_path, max_moves=2)
+    await session.run()
+    said = provider.observations[1]
+    assert "not in this game's vocabulary" in said
+    assert "HELP" in said and "synonym" in said
+    assert "rejected commands in a row" not in said, "one refusal is not a pattern yet"
+
+
+async def test_two_refusals_in_a_row_point_at_the_games_own_help(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["florb", "xyzzy", "look"], tmp_path, max_moves=3)
+    await session.run()
+    obs = provider.observations
+    assert "2 rejected commands in a row" in obs[2], "the second refusal has to escalate"
+    assert session._unknown_streak == 0, "a command it understood breaks the streak"
+
+
+async def test_a_notebook_too_long_is_reported_back(testgame, tmp_path):
+    session, _, _ = make(testgame, [], tmp_path)
+    kept, dropped = session.state.set_notebook([f"note {i}" for i in range(10)])
+    assert len(kept) == 8 and len(dropped) == 2

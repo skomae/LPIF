@@ -75,7 +75,9 @@ _MAX_SCORE = re.compile(r"out of (?:a possible|a maximum of|a total of)\s+(\d+)"
 
 # Notes are the model's long-term memory and are re-sent every turn; this is the point past
 # which they stop being memory and start being context spent on prose.
-NOTES_LIMIT = 1800
+NOTES_LIMIT = 2600        # the freeform journal: enough for a page of thinking
+NOTEBOOK_MAX = 8          # short items, not prose — a human's margin notes
+NOTEBOOK_ITEM = 120       # characters per item
 _INV_CMDS = {"i", "inv", "inventory", "take inventory"}
 _INV_LINE = re.compile(r"^\s*(?:an?|the|some|\d+)\s+.+", re.I)
 
@@ -88,6 +90,10 @@ class GameState:
     goal: str = ""
     subgoal: str = ""
     notes: str = ""
+    # A working notebook: short numbered items, the way a player scribbles "the key is in the shed"
+    # or "go back to the locked door". Cheaper than the notes blob and easier to scan, because it is
+    # a list rather than a paragraph.
+    notebook: list[str] = field(default_factory=list)
     room: str | None = None
     score: int | None = None
     max_score: int | None = None
@@ -171,6 +177,7 @@ class GameState:
             "score": self.score, "moves": self.moves, "room": self.room,
             "inventory": list(self.inventory), "inventory_from_game": self.inventory_from_game,
             "notes": self.notes, "subgoal": self.subgoal,
+            "notebook": list(self.notebook),
             # Whether the game had already ended when this was taken. Without it a restore into a
             # death screen looks like a healthy restore, which is how a session can loop forever.
             "game_over": self.game_over,
@@ -184,6 +191,8 @@ class GameState:
         self.inventory_from_game = bool(snap.get("inventory_from_game", False))
         self.notes = snap.get("notes", self.notes)
         self.subgoal = snap.get("subgoal", self.subgoal)
+        if "notebook" in snap:
+            self.set_notebook(list(snap.get("notebook") or []))
         self.won = bool(snap.get("won", False))
         # A slot taken at the end-of-game prompt restores to that prompt. Saying so is the
         # difference between "you are back in the game" and a session that cannot move.
@@ -215,9 +224,36 @@ class GameState:
             parts.append("GAME OVER: yes — this game has ended. It only accepts RESTART "
                          "(or RESTORE/QUIT) until you answer its question.")
         parts.append("YOUR NOTES:\n" + self.render_notes())
+        if self.notebook:
+            lines = "\n".join(f" {i}. {item}" for i, item in enumerate(self.notebook, 1))
+            parts.append(f"NOTEBOOK ({len(self.notebook)}/{NOTEBOOK_MAX}, numbered — rewrite the "
+                         f"list to change it):\n" + lines)
         if self.commands:
             parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))
         return "\n".join(parts)
+
+    def set_notebook(self, items: list[str]) -> tuple[list[str], list[str]]:
+        """Clean the model's notebook. Returns (kept, dropped).
+
+        Each item is a short line, never a paragraph: the list is re-sent every turn, and an agent
+        that pastes prose into it spends its context on its own notes. Full replacement, so the
+        model prunes as it goes — a human does the same when the page runs out.
+        """
+        kept, dropped = [], []
+        for raw in items or []:
+            item = " ".join(str(raw).split())
+            if not item:
+                continue
+            if len(item) > NOTEBOOK_ITEM:
+                item = item[: NOTEBOOK_ITEM - 1].rstrip() + "…"
+            if item in kept:
+                continue                      # the same reminder twice helps nobody
+            if len(kept) >= NOTEBOOK_MAX:
+                dropped.append(item)
+                continue
+            kept.append(item)
+        self.notebook = kept
+        return kept, dropped
 
     def render_notes(self, limit: int = NOTES_LIMIT) -> str:
         """The model's own memory, kept to a size that cannot crowd out the game itself.
@@ -245,6 +281,11 @@ _INVALID = re.compile(
 
 def _looks_invalid(text: str) -> bool:
     return bool(_INVALID.search(text[:300]))
+
+
+# Public name: the session needs the same judgement when it decides whether to tell the model that
+# the command was rejected by the game's vocabulary rather than by its own reasoning.
+looks_invalid = _looks_invalid
 
 
 def _parse_inventory(text: str) -> list[str]:

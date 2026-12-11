@@ -14,6 +14,7 @@ class Action:
     command: str = ""
     intent: str = ""
     notes: str | None = None
+    notebook: list[str] | None = None
     subgoal: str | None = None
     slot: str = ""
     call_id: str | None = None  # tool call id, when the model used native tools
@@ -34,6 +35,13 @@ class ProtocolError(ValueError):
 _COMMON = {
     "intent": {"type": "string", "description": "One short sentence: what you expect this to achieve."},
     "notes": {"type": "string", "description": "Optional. Your full updated notes (they replace the old notes). Omit to keep them."},
+    "notebook": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Optional. Your notebook: up to 8 short items (reminders, facts worth keeping, "
+                       "things to come back to). It replaces the old list, so copy forward what you "
+                       "still need and drop what you don't. Omit to leave it unchanged.",
+    },
     "subgoal": {"type": "string", "description": "Optional. Your new current subgoal. Omit to keep it."},
 }
 
@@ -92,9 +100,10 @@ def action_from_tool(name: str, args: Any, call_id: str | None = None) -> Action
             raise ProtocolError(f"tool arguments are not valid JSON: {e}") from e
     if not isinstance(args, dict):
         raise ProtocolError("tool arguments must be a JSON object")
-    common = dict(
+    common: dict[str, Any] = dict(
         intent=_str(args.get("intent")),
         notes=_opt(args.get("notes")),
+        notebook=_items(args.get("notebook")),
         subgoal=_opt(args.get("subgoal")),
         call_id=call_id,
         tool_name=name,
@@ -123,6 +132,7 @@ JSON_SCHEMA: dict[str, Any] = {
         "slot": {"type": "string"},
         "intent": {"type": "string"},
         "notes": {"type": "string"},
+        "notebook": {"type": "array", "items": {"type": "string"}},
         "subgoal": {"type": "string"},
     },
     "required": ["thought", "action", "command", "intent"],
@@ -132,9 +142,11 @@ JSON_INSTRUCTIONS = """\
 Reply with exactly one JSON object and nothing else:
 {"thought": "<your reasoning, brief>", "action": "command", "command": "<what to type>",
  "intent": "<one sentence: what you expect>", "notes": "<optional: full updated notes>",
- "subgoal": "<optional: new subgoal>"}
+ "subgoal": "<optional: new subgoal>", "notebook": ["<optional: short item>", "..."]}
 To save or restore instead, set "action" to "save" or "restore", put the slot name in "slot"
-and leave "command" empty."""
+and leave "command" empty.
+"notebook" replaces the whole list (up to 8 short items): copy forward what matters and drop
+what you have used or solved."""
 
 
 def action_from_json(text: str) -> tuple[Action, str]:
@@ -155,12 +167,13 @@ TEXT_INSTRUCTIONS = """\
 Reply in this format (each label at the start of a line):
 THOUGHT: <your reasoning, brief>
 NOTES: <optional: full updated notes, may span several lines>
+NOTEBOOK: <optional: short items separated by | — it replaces the list>
 SUBGOAL: <optional: new subgoal>
 INTENT: <one sentence: what you expect>
 COMMAND: <exactly what to type into the game>
 To save or restore instead of a command, write SAVE: <slot> or RESTORE: <slot> in place of COMMAND."""
 
-_LABELS = ("THOUGHT", "NOTES", "SUBGOAL", "INTENT", "COMMAND", "SAVE", "RESTORE")
+_LABELS = ("THOUGHT", "NOTES", "NOTEBOOK", "SUBGOAL", "INTENT", "COMMAND", "SAVE", "RESTORE")
 _LABEL_RE = re.compile(r"^\s*[*_#]*\s*(" + "|".join(_LABELS) + r")\s*[*_]*\s*:\s*[*_]*\s*", re.I | re.M)
 
 
@@ -172,8 +185,9 @@ def action_from_text(text: str) -> tuple[Action, str]:
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         fields[m.group(1).upper()] = text[m.end():end].strip()
     thought = fields.get("THOUGHT", "")
-    common = dict(intent=fields.get("INTENT", ""), notes=fields.get("NOTES") or None,
-                  subgoal=fields.get("SUBGOAL") or None)
+    common: dict[str, Any] = dict(intent=fields.get("INTENT", ""), notes=fields.get("NOTES") or None,
+                                  notebook=_items(fields.get("NOTEBOOK")),
+                                  subgoal=fields.get("SUBGOAL") or None)
     for kind in ("SAVE", "RESTORE"):
         if fields.get(kind):
             return Action(kind.lower(), slot=_one_line(fields[kind]), **common), thought
@@ -239,6 +253,18 @@ def _str(v: Any) -> str:
 def _opt(v: Any) -> str | None:
     s = _str(v).strip()
     return s or None
+
+
+def _items(v: Any) -> list[str] | None:
+    """A notebook list from a model that may send an array, a pipe-separated string, or nothing."""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        parts = re.split(r"\s*\|\s*|\n", v)
+        return [p for p in (p.strip(" -•\t") for p in parts) if p]
+    if isinstance(v, (list, tuple)):
+        return [str(p) for p in v if str(p).strip()]
+    return None
 
 
 def _one_line(s: str) -> str:

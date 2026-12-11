@@ -13,6 +13,7 @@ from textual.widgets import Footer, Header, Input, RichLog, Static
 
 from .session import (AgentAction, AgentText, AgentThinking, Finished, GameText, Info, ModeChanged, Session,
                       StateChanged, TurnStarted, UsageUpdate)
+from .state import NOTEBOOK_MAX
 
 HELP = """\
 [b]Typing[/b]
@@ -216,12 +217,16 @@ class IFAgentApp(App):
         inv = Text.from_markup("[b]Inventory[/b]\n" + (
             "\n".join(f"  • {escape(i)}" for i in s.inventory) if s.inventory
             else ("  (empty)" if s.inventory_from_game else "  (unknown until the AI checks)")) + "\n")
+        book = Text.from_markup(
+            f"[b]Notebook[/b] ({len(s.notebook)}/{NOTEBOOK_MAX})\n"
+            + ("\n".join(f"  {n}. {escape(i)}" for n, i in enumerate(s.notebook, 1)) if s.notebook
+               else "  (empty)") + "\n")
         here = Text.from_markup("[b]Here[/b] " + escape(", ".join(s.objects_here)) + "\n") if s.objects_here else Text("")
         rooms = s.automap.render(s.room) or "  (nothing yet)"
         mp = Text.from_markup(f"\n[b]Map[/b] ({len(s.automap.rooms)} rooms)\n") + Text(rooms + "\n")
         notes = Text.from_markup("\n[b]AI notes[/b]\n") + Text((s.notes.strip() or "(empty)") + "\n")
         saves = Text.from_markup("\n[b]Saves[/b]\n") + Text(self.session.saves.describe().removeprefix("SAVES: "))
-        self.query_one("#state", Static).update(Group(head, inv, here, mp, notes, saves))
+        self.query_one("#state", Static).update(Group(head, inv, book, here, mp, notes, saves))
 
     def _refresh_status(self) -> None:
         st = self.session.provider.stats

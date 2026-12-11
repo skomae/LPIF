@@ -19,7 +19,7 @@ from .backends.base import menu_prompt
 from .log import RunLog
 from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
 from .saves import SaveBank
-from .state import GameState
+from .state import NOTEBOOK_MAX, GameState, looks_invalid
 
 MODES = ("auto", "step", "manual", "pause")
 BLOCKED = {"save", "restore", "undo", "oops", "quit", "q", "script", "unscript", "transcript", "noscript"}
@@ -134,6 +134,7 @@ class Session:
         self._recent: list[str] = []
         self._recent_out: list[str] = []      # game output, whatever we typed
         self._warned_out: set[str] = set()     # prompts we have already complained about
+        self._unknown_streak = 0               # commands in a row this game's parser rejected
         self._menu: str | None = None          # the end-of-game question, once we have seen it
         self._last_progress_move = 0
         self._last_action_at = 0.0
@@ -301,9 +302,16 @@ class Session:
 
         if action.notes is not None:
             self.state.notes = action.notes
+        if action.notebook is not None:
+            kept, dropped = self.state.set_notebook(action.notebook)
+            if dropped:
+                self._warnings.append(
+                    f"Your notebook holds {len(kept)} items; {len(dropped)} more were dropped. "
+                    f"It is a list of {NOTEBOOK_MAX} short lines, not a log — keep the ones that "
+                    f"still matter and drop what you have used.")
         if action.subgoal is not None:
             self.state.subgoal = action.subgoal
-        if action.notes is not None or action.subgoal is not None:
+        if action.notes is not None or action.subgoal is not None or action.notebook is not None:
             self.emit(StateChanged(self.state))
 
         if self.mode == "step":
@@ -451,7 +459,31 @@ class Session:
                 + ". Nothing else will be accepted until you do.")
         if cmd and by == "agent":
             self._check_loops(cmd, result.text)
+            self._check_vocabulary(cmd, result.text)
         self.emit(StateChanged(self.state))
+
+    def _check_vocabulary(self, cmd: str, text: str) -> None:
+        """A rejected command is a dialect problem, not a broken game.
+
+        Every interpreter has its own verb list — plenty of games predate UNDO or EXAMINE, and some
+        insist on their own nouns. Without feedback the agent reads "I don't understand that word"
+        as evidence of a broken game and keeps guessing; the fix is to name what happened and point
+        at the game's own vocabulary.
+        """
+        if not looks_invalid(text):
+            self._unknown_streak = 0
+            return                                  # it was understood; the streak is broken
+        self._unknown_streak += 1
+        word = cmd.strip().split()[0] if cmd.strip() else cmd
+        hint = (f"The game did not understand '{cmd}' — that word is not in this game's vocabulary, "
+                f"which is not the same as the game being broken. Try a synonym ('lamp' for "
+                f"'lantern'), a two-word form ('unlock door with key'), or ask the game what it "
+                f"knows: HELP, COMMANDS, VERBS, ABOUT, INFO.")
+        if self._unknown_streak >= 2:
+            hint += (f" That is {self._unknown_streak} rejected commands in a row — stop guessing "
+                     f"verbs and type HELP or COMMANDS to see this game's own word list.")
+        self._warnings.append(hint)
+        self.emit(Info(f"'{word}' was not understood by this game", "warn"))
 
     def _check_loops(self, cmd: str, text: str) -> None:
         key = hashlib.sha1(f"{self.state.room}|{cmd.lower()}|{text}".encode()).hexdigest()

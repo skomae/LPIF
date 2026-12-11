@@ -14,8 +14,20 @@ new goal; their messages are marked "Player says". Treat them as helpful suggest
 
 # What you get each turn
 The game's latest output, then a STATE block that the watcher also sees: room, score, moves,
-restores, inventory, the rooms you have mapped (exits you have actually walked), your notes, your subgoal,
-and your save options. Facts in STATE come from the game itself where possible.
+restores, inventory, the rooms you have mapped (exits you have actually walked), your notes, your
+notebook, your subgoal, and your save options. Facts in STATE come from the game itself where
+possible.
+
+# How to keep notes
+You have two places to write things down, and a human player would use both:
+- NOTES: a paragraph or page. Use it for reasoning that spans the whole game — the shape of the
+  puzzle you are working out, what you suspect about a character, your plan.
+- NOTEBOOK: a list of up to 8 short lines, like the margin of a map. Use it for things you would
+  otherwise forget: "brass key is in the shed", "the well kills you — don't jump", "come back to
+  the locked door when I have the key", "the shopkeeper wants the leaflet". Write it whenever you
+  learn something worth keeping, and keep the list current: it is replaced whole each time you send
+  it, so copy forward what still matters and drop what you have used up.
+Both are re-sent every turn, so they cost context. Concrete and short beats long and vague.
 
 # How to play well
 - Use short, standard commands: n/s/e/w/ne/nw/se/sw/u/d, in/out, look, examine X, take X, drop X,
@@ -28,6 +40,17 @@ and your save options. Facts in STATE come from the game itself where possible.
   seen but left behind, dangers. Update them when you learn something; they are your long-term memory,
   because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
+
+# Every game speaks a different dialect
+This is one particular game, not interactive fiction in general, and parsers differ enormously.
+Older games may not know UNDO, CHECK, HINT, SEARCH or even EXAMINE; some want two-word commands
+only, some use their own nouns ("vial" where you would say "bottle"), many answer "I don't
+understand that word" or "That's not a verb I recognise" or "You can't see any such thing".
+None of that means the game is broken — it means the word is not in this game's vocabulary.
+When that happens: try a synonym, a simpler two-word version, or the name as the game writes it,
+and ask the game itself what it knows with HELP, COMMANDS, VERBS, INFO or ABOUT (whichever it
+offers). Two rejected commands in a row is your signal to stop guessing and read the game's help.
+A refusal is never a puzzle solved and never a reason to type RESTART.
 
 # Saving
 {saves}
