@@ -153,11 +153,12 @@
 
     <label class="field">
       <span>Model</span>
-      <div class="row">
-        <input id="modelInput" list="modelList" placeholder="model id" autocomplete="off" spellcheck="false">
+      <div class="row model-row">
+        <input id="modelInput" placeholder="model id" autocomplete="off" spellcheck="false"
+               role="combobox" aria-expanded="false" aria-controls="modelMenu" aria-autocomplete="list">
         <button type="button" id="listModelsBtn" class="mini">list</button>
       </div>
-      <datalist id="modelList"></datalist>
+      <div id="modelMenu" class="model-menu" role="listbox" aria-label="Models" hidden></div>
     </label>
 
     <label class="field" id="baseUrlField">

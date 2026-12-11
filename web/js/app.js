@@ -2,6 +2,7 @@ import { Game } from './zm.js';
 import { Agent, DEFAULT_GOAL } from './agent.js';
 import { PROVIDERS, providerConfig, listModels, normalizeBase, blockedReason } from './providers.js';
 import { GAMES, gameById, fetchGameBytes, looksLikeStory } from './games.js';
+import { filterModels, stepIndex } from './modellist.js';
 import {
   WASM_MODELS, WASM_DEFAULT, wasmModel, preferredDevice, deviceKnown,
   loadModel, dropModel, storageInfo, requestPersistence, cachedModels, clearModelCache,
@@ -11,6 +12,58 @@ import {
 } from './asr.js';
 
 const $ = (id) => document.getElementById(id);
+
+// The model picker's state. `modelChoices` is what the provider last sent; `modelCursor` is where
+// ↑/↓ has landed (-1 = nothing picked).
+let modelChoices = [];
+let modelCursor = -1;
+
+function closeModelMenu() {
+  const menu = $('modelMenu');
+  if (!menu) return;
+  menu.hidden = true;
+  menu.innerHTML = '';
+  modelCursor = -1;
+  const input = $('modelInput');
+  if (input) input.setAttribute('aria-expanded', 'false');
+}
+
+function chooseModel(id) {
+  $('modelInput').value = id;
+  closeModelMenu();
+}
+
+function renderModelMenu({ reveal = false, all = false } = {}) {
+  const menu = $('modelMenu');
+  const input = $('modelInput');
+  // `all` is for the list button: you pressed list to see the list, not a filter of the id already
+  // in the box. Typing anything switches back to filtering.
+  const items = all ? [...modelChoices] : filterModels(modelChoices, input.value);
+  menu.innerHTML = '';
+  if (!modelChoices.length) { closeModelMenu(); return; }
+  if (!items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'model-item';
+    empty.style.cursor = 'default';
+    empty.textContent = 'no model id matches that';
+    menu.appendChild(empty);
+  }
+  items.forEach((m, i) => {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'model-item' + (i === modelCursor ? ' on' : '');
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', i === modelCursor ? 'true' : 'false');
+    item.dataset.model = m;
+    item.textContent = m;
+    menu.appendChild(item);
+  });
+  menu.hidden = false;
+  input.setAttribute('aria-expanded', 'true');
+  const chosen = menu.querySelector('.model-item.on');
+  if (chosen) chosen.scrollIntoView({ block: 'nearest' });
+  else if (reveal) menu.scrollIntoView({ block: 'nearest' });
+}
 
 const store = {
   get(k, d) {
@@ -107,13 +160,10 @@ function syncSettingsForm() {
   $('settingsMsg').textContent = p?.keyUrl ? `Get a key: ${p.keyUrl}` : (p?.hint || '');
   $('settingsMsg').className = 'msg';
 
-  const dl = $('modelList');
-  dl.innerHTML = '';
-  for (const m of p?.models || []) {
-    const o = document.createElement('option');
-    o.value = m;
-    dl.appendChild(o);
-  }
+  // The provider's own suggestions seed the menu, so it has something to offer before "list" has
+  // asked the server for the full catalogue.
+  modelChoices = [...(p?.models || [])];
+  closeModelMenu();
 }
 
 function openSettings() {
@@ -742,6 +792,7 @@ function boot() {
     const msg = $('settingsMsg');
     msg.className = 'msg';
     msg.textContent = 'Asking the provider for its model list…';
+    closeModelMenu();
     try {
       const p = providerConfig({
         provider: $('providerSel').value,
@@ -752,24 +803,59 @@ function boot() {
       const blocked = blockedReason(normalizeBase($('baseUrlInput').value.trim(),
         (PROVIDERS[$('providerSel').value] || {}).kind));
       if (blocked) throw new Error(blocked);
-      const models = await listModels(p);
-      const dl = $('modelList');
-      dl.innerHTML = '';
-      for (const m of models) {
-        const o = document.createElement('option');
-        o.value = m;
-        dl.appendChild(o);
-      }
-      msg.textContent = `${models.length} models available — pick one (start typing to search).`;
-      msg.className = 'msg ok';
-      if (models.length === 1) $('modelInput').value = models[0];
+      modelChoices = await listModels(p);
+      // Put the cursor on the model already in the box, so the list opens where you are.
+      modelCursor = modelChoices.indexOf($('modelInput').value.trim());
+      renderModelMenu({ reveal: true, all: true });
+      msg.textContent = modelChoices.length
+        ? `${modelChoices.length} models — tap one, or type to filter.`
+        : 'The provider sent no models.';
+      msg.className = modelChoices.length ? 'msg ok' : 'msg err';
+      if (modelChoices.length === 1) $('modelInput').value = modelChoices[0];
     } catch (err) {
       msg.textContent = err.message;
       msg.className = 'msg err';
     }
   });
 
+  // The model list. A <datalist> is accepted and then never shown on Firefox for Android, which left
+  // a phone with no way to pick from a provider's list at all — so this is a real, scrollable list.
+  $('modelInput').addEventListener('focus', () => {
+    if (modelChoices.length) renderModelMenu({});
+  });
+  $('modelInput').addEventListener('input', () => {
+    modelCursor = -1;
+    if (modelChoices.length) renderModelMenu({});
+  });
+  $('modelInput').addEventListener('keydown', (e) => {
+    if (!modelChoices.length) return;
+    const items = filterModels(modelChoices, $('modelInput').value);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      modelCursor = stepIndex(modelCursor, e.key === 'ArrowDown' ? 1 : -1, items.length);
+      renderModelMenu({});
+    } else if (e.key === 'Enter' && modelCursor >= 0 && !$('modelMenu').hidden) {
+      e.preventDefault();
+      chooseModel(items[modelCursor]);
+    } else if (e.key === 'Escape') {
+      closeModelMenu();
+    }
+  });
+  // pointerdown, not click: it fires before the input can lose focus and take the menu with it.
+  $('modelMenu').addEventListener('pointerdown', (e) => {
+    const item = e.target.closest('[data-model]');
+    if (!item) return;
+    e.preventDefault();
+    chooseModel(item.dataset.model);
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if ($('modelMenu').hidden) return;
+    if (e.target.closest('#modelMenu') || e.target.closest('.model-row')) return;
+    closeModelMenu();
+  });
+
   $('settingsDlg').addEventListener('close', () => {
+    closeModelMenu();
     if ($('settingsDlg').returnValue === 'cancel') return;
     const ok = saveSettingsFromForm();
     if (!ok) {
