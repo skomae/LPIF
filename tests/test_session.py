@@ -233,3 +233,12 @@ async def test_the_model_can_add_and_drop_items_without_resending_the_page(testg
     assert session.state.notebook == ["brass key in the shed", "shed is north"], \
         "adds append and the drop removed only item 2"
     assert any("Nothing in the notebook matched" in w for w in session._warnings), session._warnings
+
+
+async def test_a_restore_and_a_restart_leave_the_notebook_alone(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["look", "n", "SAVE a", "take key", "RESTORE a", "RESTART"],
+                                tmp_path, max_moves=6, save_mode="unlimited")
+    session.state.set_notebook(["brass key in the shed"])
+    await session.run()
+    assert "brass key in the shed" in session.state.notebook, "a restore must not unlearn the notes"
+    assert session.state.restores == 1

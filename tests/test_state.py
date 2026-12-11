@@ -204,3 +204,25 @@ def test_numbers_are_taken_as_shown_in_the_block():
     s.set_notebook(["first", "second"])
     s.notebook_drop(["1"])
     assert s.notebook == ["second"]
+
+
+def test_going_back_to_a_save_keeps_what_the_agent_learned_after_it():
+    # A restore rewinds the world, not the player's memory: the whole point of going back is to
+    # arrive knowing what went wrong.
+    s = a_notebook("brass key in the shed")
+    snap = s.snapshot()
+    s.notes = "the key opens the shed, not the cellar"
+    s.notebook_add(["the well kills you", "shed is north of the garden"])
+    s.restore_from(snap, keep_memory=True)
+    assert s.notebook == ["brass key in the shed", "the well kills you",
+                          "shed is north of the garden"]
+    assert s.notes == "the key opens the shed, not the cellar", "notes are memory too"
+
+
+def test_a_new_session_restoring_a_save_adopts_its_notebook():
+    s = a_notebook("brass key in the shed")
+    snap = s.snapshot()
+    fresh = state_with_game([])
+    fresh.set_notebook([])
+    fresh.restore_from(snap)                       # nothing of its own yet
+    assert fresh.notebook == ["brass key in the shed"]
