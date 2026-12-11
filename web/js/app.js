@@ -989,13 +989,29 @@ $('installBtn').addEventListener('click', async () => {
 });
 
 if ('serviceWorker' in navigator) {
+  // A live session is an hour of moves held in memory: the interpreter, the map, the notes, the
+  // agent's whole history. A deploy must not throw that away, so a page with a game on it is never
+  // reloaded underneath the player — it gets a button instead, and reloads when they say so.
+  const sessionLive = () => !!(agent && (agent.running || agent.turns > 0 || agent.agentMoves > 0));
+  $('updateBtn').addEventListener('click', () => window.location.reload());
+
   window.addEventListener('load', async () => {
     try {
       const reg = await navigator.serviceWorker.register('sw.js', { scope: './' });
       // A redeploy is otherwise invisible for one load.
       let refreshing = false;
+      // The very first worker claiming an uncontrolled page is not an update: the code on screen is
+      // the code it just installed. Only a claim that replaces a worker means a new build.
+      let firstClaim = !navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         if (refreshing) return;
+        if (firstClaim) { firstClaim = false; return; }
+        if (sessionLive()) {
+          $('updateBtn').hidden = false;
+          addEntry('info', 'A new version is ready. The page will not reload by itself while a game '
+            + 'is loaded — use Update in the header when you are done with this run.', true);
+          return;
+        }
         refreshing = true;
         window.location.reload();
       });

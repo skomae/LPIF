@@ -49,6 +49,7 @@ body { display: flex; flex-direction: column; }
 }
 .chip:hover { border-color: #37415a; }
 .chip.unset { color: var(--warn); border-color: #4a3f28; }
+.chip.update { color: var(--accent); border-color: currentColor; }
 
 .icon-btn {
   width: 32px; height: 32px; display: grid; place-items: center;

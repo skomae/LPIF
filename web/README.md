@@ -66,6 +66,21 @@ The grant is kept out of `settings`, so the configured budget is not rewritten b
 It is a budget the person watching grants, so `extendMoves()` refuses while a run is in flight; the
 button appears only on the finished notice, and it works because `run()` is restartable.
 
+## Updates and the installed app
+
+The shell is versioned in `sw.js` (`CACHE`), and nginx serves `sw.js` with `Cache-Control: no-cache`,
+so a launch revalidates the worker and the app picks up a deploy on the next open. Two rules keep
+that from costing the player anything:
+
+- **A live session is never reloaded underneath the player.** A run holds the interpreter, the map,
+  the notes and the whole turn history in memory — an hour's worth of moves. On `controllerchange`
+  the page reloads only when no game is loaded; with a game on screen it shows **Update ready** in
+  the header and an entry in the log, and reloads when that button is pressed. The first worker
+  claiming an uncontrolled page is not an update and does nothing.
+- **Story files live in their own cache** (`lpif-games`), which `activate` leaves alone. The shell
+  cache is replaced on every deploy; without this the whole offline library would be re-downloaded
+  after each one.
+
 ## Deploy
 
     rsync -az --delete -e "ssh -p 51821" web/ skomae@fr1.x0t.cc:/var/www/lpif/
