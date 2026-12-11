@@ -20,17 +20,37 @@ Live at **https://lpif.fr1.x0t.cc**.
 ## Layout
 
     index.html          shell
-    styles.css          three-pane layout, dark, collapses to one pane on mobile
+    styles.css          the stage: game + AI + a movable rule, columns when there is width
     js/zm.js            Z-machine session: an async I/O adapter + turn plumbing
     js/agent.js         prompt, JSON protocol, loop, cool-down, loop/stall detection
     js/providers.js     OpenAI-compatible / Anthropic / Google, all with streaming SSE
     js/games.js         bundled freeware library
     js/app.js           UI wiring, settings, PWA install
+    js/layout.js        which frame the app is in, and how much of it the game gets
+    js/splitter.js      the rule between the panes: drag, arrows, tap to focus one pane
     vendor/zmachine/    prebuilt ESM bundle of the interpreter (no build step)
     games/              the freeware story files, from the IF Archive
     sw.js               shell precache, cache-first stories, network-first navigations
 
 There is **no build step**: plain ES modules, copied files, `rsync` to deploy.
+
+## The stage
+
+Both panes are always on screen. Below 640 px the rule between them is horizontal (game on top);
+from 640 px it turns vertical; from 1000 px the two panes become the familiar desktop pair and from
+1200 px the state column is back. There are no tabs — on a phone the AI is the thing worth watching,
+and swapping it out to read one more room description was the wrong trade.
+
+- **The rule is the control.** Drag it, use the arrow keys, or tap it: both panes → game → AI →
+  both. The split is remembered per axis, so rotating a phone does not carry its portrait ratio into
+  landscape.
+- **A hinge beats a rule.** Where the browser reports viewport segments (`horizontal-viewport-segments`
+  / `vertical-viewport-segments`) the panes are laid on the two halves of a foldable and the rule is
+  hidden — the crease is the separator. Half-folded, the AI and its composer take the lower half.
+- **The state pane is a drawer** below 1200 px, on a **State** button; the aside and its render path
+  are unchanged.
+- The composer is sized in `dvh`, with a `visualViewport` fallback and `interactive-widget=resizes-content`,
+  so a phone keyboard shrinks the stage instead of covering the input.
 
 ## The trick that makes it agent-playable
 

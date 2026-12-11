@@ -3,6 +3,8 @@ import { Agent, DEFAULT_GOAL } from './agent.js';
 import { PROVIDERS, providerConfig, listModels, normalizeBase, blockedReason } from './providers.js';
 import { GAMES, gameById, fetchGameBytes, looksLikeStory } from './games.js';
 import { filterModels, stepIndex } from './modellist.js';
+import { applyLayout, QUERIES } from './layout.js';
+import { mountSplitter } from './splitter.js';
 import {
   WASM_MODELS, WASM_DEFAULT, wasmModel, preferredDevice, deviceKnown,
   loadModel, dropModel, storageInfo, requestPersistence, cachedModels, clearModelCache,
@@ -527,6 +529,9 @@ function scrollLog() {
 function showProposal(p) {
   const box = $('proposal');
   if (!p) { box.hidden = true; return; }
+  // A step-mode proposal is a question, and a question behind a collapsed AI pane is a stuck run.
+  const stage = $('layout');
+  if (stage.dataset.squeeze === 'game') delete stage.dataset.squeeze;
   $('proposalCmd').textContent = p.command;
   box.hidden = false;
   box.dataset.command = p.command;
@@ -967,10 +972,74 @@ function boot() {
 
   $('modelName').addEventListener('click', openSettings);
 
-  // Narrow screens show one pane at a time.
-  $('tabBtn').addEventListener('click', () => {
-    document.body.dataset.tab = document.body.dataset.tab === 'ai' ? 'game' : 'ai';
+  // The stage. CSS decides the frame; this wires the rule, the squeeze and the State drawer.
+  mountSplitter({ layout: $('layout'), splitter: $('splitter'), onTap: cycleFocus });
+  applyLayout($('layout'));
+  watchLayout();
+  wireStateDrawer();
+  wireKeyboardFit();
+}
+
+// ---------------------------------------------------------------- the stage
+const SQUEEZE = ['', 'game', 'agent'];
+
+/** Tap the rule: both panes → game → AI → both. */
+function cycleFocus() {
+  const el = $('layout');
+  if (!el.dataset.axis) return;                  // desktop: there is nothing to hand over
+  const next = SQUEEZE[(SQUEEZE.indexOf(el.dataset.squeeze || '') + 1) % SQUEEZE.length];
+  if (next) el.dataset.squeeze = next; else delete el.dataset.squeeze;
+  $('splitter').setAttribute('aria-valuetext',
+    next === 'game' ? 'game focused' : next === 'agent' ? 'AI focused' : 'both panes');
+}
+
+function watchLayout() {
+  const relayout = () => applyLayout($('layout'));
+  addEventListener('resize', relayout);
+  addEventListener('orientationchange', () => setTimeout(relayout, 150));
+  for (const q of [QUERIES.segH, QUERIES.segV]) {
+    const mq = matchMedia(q);
+    if (mq.addEventListener) mq.addEventListener('change', relayout); else mq.addListener(relayout);
+  }
+  $('layout').addEventListener('layoutchange', () => {
+    // Leaving the stage drops the focus mode; a desktop grid has no squeeze.
+    if (!$('layout').dataset.axis) delete $('layout').dataset.squeeze;
   });
+}
+
+/** Goal, notebook, saves and the model's memory: a drawer where there is no third column. */
+function wireStateDrawer() {
+  const pane = $('statePane'), scrim = $('stateScrim'), btn = $('stateBtn');
+  const setOpen = (open) => {
+    pane.classList.toggle('open', open);
+    scrim.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    (open ? $('goalInput') : btn).focus({ preventScroll: true });
+  };
+  btn.addEventListener('click', () => setOpen(!pane.classList.contains('open')));
+  scrim.addEventListener('click', () => setOpen(false));
+  addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && pane.classList.contains('open')) setOpen(false);
+  });
+}
+
+/** Keep the composer above an on-screen keyboard on the browsers that do not resize the page. */
+function wireKeyboardFit() {
+  const vv = window.visualViewport;
+  if (vv) {
+    const fit = () => {
+      const gap = innerHeight - vv.height;
+      const root = document.documentElement;
+      if (gap > 60) root.style.setProperty('--vvh', `${Math.round(vv.height)}px`);
+      else root.style.removeProperty('--vvh');
+    };
+    vv.addEventListener('resize', fit);
+    vv.addEventListener('scroll', fit);
+    fit();
+  }
+  for (const id of ['typeInput', 'adviceInput']) {
+    $(id).addEventListener('focus', () => setTimeout(() => $(id).scrollIntoView({ block: 'nearest' }), 250));
+  }
 }
 
 // ---------------------------------------------------------------- PWA
