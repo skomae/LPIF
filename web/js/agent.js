@@ -615,8 +615,9 @@ export class Agent {
     this.applyStatus(text);
 
     // Sticky until RESTART: a later turn that does not re-detect the ending must not convince us
-    // the game is playable again.
-    const restarting = by === 'player' && /^restart( game)?$/i.test(cmd.trim());
+    // the game is playable again. The restart must clear it whoever typed it — and it has to be
+    // cleared explicitly, or the flag announces a finished game for the rest of the session.
+    const restarting = /^restart( game)?$/i.test(cmd.trim());
     if (restarting) {
       this.gameEnded = false;
       this.endPrompt = null;

@@ -379,9 +379,8 @@ class Session:
                 self._pending_text.append(f"> {cmd}\n[ifagent] RESTART is only allowed after the game has ended.")
                 return
             await self._cooldown()
-            result = await asyncio.to_thread(self.backend.start)
             self.agent_moves += 1
-            await self._after_turn(None, result, by="agent", label="RESTART")
+            await self._restart_game("agent")
             self._last_action_at = time.monotonic()
             return
         await self._cooldown()
@@ -389,6 +388,24 @@ class Session:
         result = await asyncio.to_thread(self.backend.send, cmd)
         await self._after_turn(cmd, result, by="agent")
         self._last_action_at = time.monotonic()
+
+    async def _restart_game(self, by: str) -> None:
+        """Start the game over. The one thing that clears `game_over`.
+
+        `GameState.game_over` is sticky on purpose — a turn that merely fails to re-detect the
+        ending must not convince the app the game is playable again. But that means the restart has
+        to clear it *explicitly*, and there are two restart paths (the agent types RESTART, or the
+        player does). They were written twice and only one of them cleared the flag, so a session
+        whose agent restarted kept announcing a finished game for ever, and the model kept
+        restarting in response. One helper, called by both.
+        """
+        result = await asyncio.to_thread(self.backend.start)
+        self.state.forget_inventory()          # a restart wipes whatever we thought we carried
+        self.state.game_over = False
+        self._menu = None                      # the old prompt no longer applies
+        self._unknown_streak = 0               # new game, new failures
+        self._recent, self._recent_out = [], []
+        await self._after_turn(None, result, by=by, label="RESTART")
 
     async def _cooldown(self) -> None:
         """A floor on how fast the agent may act, in every mode.
@@ -412,11 +429,7 @@ class Session:
             return
         self.player_moves += 1
         if cmd.lower() == "restart":
-            result = await asyncio.to_thread(self.backend.start)
-            # A restart wipes the world, so whatever we thought we were carrying is gone.
-            self.state.forget_inventory()
-            self.state.game_over = False          # the only thing that clears a finished game
-            await self._after_turn(None, result, by="player", label="RESTART")
+            await self._restart_game("player")
             return
         result = await asyncio.to_thread(self.backend.send, cmd)
         await self._after_turn(cmd, result, by="player")
