@@ -59,6 +59,8 @@ Both are re-sent every turn, so they cost context. Concrete and short beats long
   seen but left behind, dangers. Update them when you learn something; they are your long-term memory,
   because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
+- Name your saves: `save a "before the well"` says what you were about to try, and is how you will
+  choose between slots later. A slot with no name is a letter; a named slot is a decision.
 
 # Every game speaks a different dialect
 This is one particular game, not interactive fiction in general, and parsers differ enormously.

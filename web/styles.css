@@ -203,6 +203,7 @@ kbd {
   font: 12px var(--mono);
 }
 .slot b { color: var(--accent); font-weight: 500; }
+.slot-name { color: #e2b45c; font-style: italic; }
 .slot-info {
   color: var(--muted);
   overflow: hidden;

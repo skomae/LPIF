@@ -19,6 +19,7 @@ class Action:
     notebook_drop: list[int | str] | None = None  # remove by number (as shown) or by a word
     subgoal: str | None = None
     slot: str = ""
+    label: str | None = None     # the name the model gives a save, e.g. "before the well"
     call_id: str | None = None  # tool call id, when the model used native tools
     tool_name: str | None = None
 
@@ -75,7 +76,12 @@ TOOLS: list[dict[str, Any]] = [
         "description": "Save the game to a named slot (see SAVES in the state for what that costs).",
         "input_schema": {
             "type": "object",
-            "properties": {"slot": {"type": "string", "description": "Slot name, e.g. 'before-troll'."}, **_COMMON},
+            "properties": {
+                "slot": {"type": "string", "description": "Slot letter: a, b or c."},
+                "name": {"type": "string", "description": "Short name for this save, e.g. 'before the troll'. "
+                                                          "It is how you will recognise the slot later."},
+                **_COMMON,
+            },
             "required": ["slot", "intent"],
             "additionalProperties": False,
         },
@@ -133,7 +139,9 @@ def action_from_tool(name: str, args: Any, call_id: str | None = None) -> Action
         slot = _str(args.get("slot")).strip()
         if not slot:
             raise ProtocolError(f"{name} needs a 'slot'")
-        return Action("save" if name == "save_game" else "restore", slot=slot, **common)
+        return Action("save" if name == "save_game" else "restore", slot=slot,
+                      label=_one_line(_str(args.get("name") or args.get("label"))) or None,
+                      **common)
     raise ProtocolError(f"unknown tool {name!r}")
 
 
@@ -146,6 +154,7 @@ JSON_SCHEMA: dict[str, Any] = {
         "action": {"type": "string", "enum": ["command", "save", "restore"]},
         "command": {"type": "string"},
         "slot": {"type": "string"},
+        "name": {"type": "string"},
         "intent": {"type": "string"},
         "notes": {"type": "string"},
         "notebook": {"type": "array", "items": {"type": "string"}},
@@ -162,8 +171,9 @@ Reply with exactly one JSON object and nothing else:
  "intent": "<one sentence: what you expect>", "notes": "<optional: full updated notes>",
  "subgoal": "<optional: new subgoal>", "notebook": ["<optional: short item>", "..."],
  "notebookAdd": ["<optional: item to append>"], "notebookDrop": ["<optional: number or word>"]}
-To save or restore instead, set "action" to "save" or "restore", put the slot name in "slot"
-and leave "command" empty.
+To save or restore instead, set "action" to "save" or "restore", put the slot letter in "slot"
+and leave "command" empty. A save takes an optional "name" — a few words for what you are about
+to attempt ("before the well", "with the key") — which is how you will tell the slots apart later.
 "notebook" replaces the whole list (up to 8 short items); "notebookAdd" appends without
 re-sending it; "notebookDrop" removes by the number shown in NOTEBOOK, or by a word from the line.
 Use add/drop for one-item changes — they cannot lose the lines you did not mention."""
@@ -193,7 +203,8 @@ NOTEBOOK-DROP: <optional: numbers or words separated by | to remove>
 SUBGOAL: <optional: new subgoal>
 INTENT: <one sentence: what you expect>
 COMMAND: <exactly what to type into the game>
-To save or restore instead of a command, write SAVE: <slot> or RESTORE: <slot> in place of COMMAND."""
+To save or restore instead of a command, write SAVE: <slot> | <name> or RESTORE: <slot> in place
+of COMMAND. The name is optional and is how you will tell the slots apart later."""
 
 _LABELS = ("THOUGHT", "NOTES", "NOTEBOOK-ADD", "NOTEBOOK-DROP", "NOTEBOOK", "SUBGOAL",
            "INTENT", "COMMAND", "SAVE", "RESTORE")
@@ -215,7 +226,8 @@ def action_from_text(text: str) -> tuple[Action, str]:
                                   subgoal=fields.get("SUBGOAL") or None)
     for kind in ("SAVE", "RESTORE"):
         if fields.get(kind):
-            return Action(kind.lower(), slot=_one_line(fields[kind]), **common), thought
+            slot, _, label = _one_line(fields[kind]).partition("|")
+            return Action(kind.lower(), slot=slot.strip(), label=label.strip() or None, **common), thought
     cmd = fields.get("COMMAND", "")
     if not cmd:
         # Last resort: a final line like "> open door"
