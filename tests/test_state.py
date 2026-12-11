@@ -147,3 +147,60 @@ def test_the_notebook_survives_a_save_and_a_restore():
     s.set_notebook([])
     s.restore_from(snap)
     assert s.notebook == ["brass key is in the shed"]
+
+
+def test_adding_an_item_leaves_the_others_alone():
+    s = state_with_game([])
+    s.set_notebook(["brass key in the shed", "well kills you"])
+    added, refused = s.notebook_add(["shopkeeper wants the leaflet"])
+    assert added == ["shopkeeper wants the leaflet"] and not refused
+    assert s.notebook == ["brass key in the shed", "well kills you", "shopkeeper wants the leaflet"]
+
+
+def test_a_full_notebook_refuses_new_items_rather_than_eating_old_ones():
+    s = state_with_game([])
+    s.set_notebook([f"item {i}" for i in range(1, NOTEBOOK_MAX + 1)])
+    before = list(s.notebook)
+    added, refused = s.notebook_add(["one more"])
+    assert added == [] and refused == ["one more"]
+    assert s.notebook == before, "an old line is never overwritten by a fresh one without being asked"
+
+
+def test_adding_the_same_line_twice_is_a_no_op():
+    s = state_with_game([])
+    s.set_notebook(["brass key in the shed"])
+    added, _ = s.notebook_add(["brass key in the shed"])
+    assert added == [] and s.notebook == ["brass key in the shed"]
+
+
+def test_items_can_be_dropped_by_their_number():
+    s = state_with_game([])
+    s.set_notebook(["one", "two", "three"])
+    removed, unmatched = s.notebook_drop([2])
+    assert removed == ["two"] and unmatched == []
+    assert s.notebook == ["one", "three"]
+
+
+def test_items_can_be_dropped_by_a_word_from_the_line():
+    s = state_with_game([])
+    s.set_notebook(["brass key in the shed", "well kills you"])
+    removed, unmatched = s.notebook_drop(["WELL"])
+    assert removed and "well" in removed[0].lower()
+    assert s.notebook == ["brass key in the shed"]
+    assert unmatched == []
+
+
+def test_dropping_something_that_is_not_there_says_so():
+    s = state_with_game([])
+    s.set_notebook(["one"])
+    removed, unmatched = s.notebook_drop([7, "elephant"])
+    assert removed == [] and unmatched == [7, "elephant"]
+    assert s.notebook == ["one"]
+
+
+def test_numbers_are_taken_as_shown_in_the_block():
+    # "2" in STATE is the second line, not the third: the block is 1-based.
+    s = state_with_game([])
+    s.set_notebook(["first", "second"])
+    s.notebook_drop(["1"])
+    assert s.notebook == ["second"]

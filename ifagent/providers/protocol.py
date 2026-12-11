@@ -14,7 +14,9 @@ class Action:
     command: str = ""
     intent: str = ""
     notes: str | None = None
-    notebook: list[str] | None = None
+    notebook: list[str] | None = None            # replace the whole list
+    notebook_add: list[str] | None = None        # append without re-sending it
+    notebook_drop: list[int | str] | None = None  # remove by number (as shown) or by a word
     subgoal: str | None = None
     slot: str = ""
     call_id: str | None = None  # tool call id, when the model used native tools
@@ -41,6 +43,18 @@ _COMMON = {
         "description": "Optional. Your notebook: up to 8 short items (reminders, facts worth keeping, "
                        "things to come back to). It replaces the old list, so copy forward what you "
                        "still need and drop what you don't. Omit to leave it unchanged.",
+    },
+    "notebookAdd": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Optional. Append these short items to the notebook. Refused if the page is "
+                       "full (8 items) — drop something first.",
+    },
+    "notebookDrop": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Optional. Remove notebook items by their number in the NOTEBOOK block "
+                       "('2'), or by a word that appears in the line. Fastest way to prune.",
     },
     "subgoal": {"type": "string", "description": "Optional. Your new current subgoal. Omit to keep it."},
 }
@@ -104,6 +118,8 @@ def action_from_tool(name: str, args: Any, call_id: str | None = None) -> Action
         intent=_str(args.get("intent")),
         notes=_opt(args.get("notes")),
         notebook=_items(args.get("notebook")),
+        notebook_add=_items(args.get("notebookAdd")),
+        notebook_drop=_refs(args.get("notebookDrop")),
         subgoal=_opt(args.get("subgoal")),
         call_id=call_id,
         tool_name=name,
@@ -133,6 +149,8 @@ JSON_SCHEMA: dict[str, Any] = {
         "intent": {"type": "string"},
         "notes": {"type": "string"},
         "notebook": {"type": "array", "items": {"type": "string"}},
+        "notebookAdd": {"type": "array", "items": {"type": "string"}},
+        "notebookDrop": {"type": "array", "items": {"type": "string"}},
         "subgoal": {"type": "string"},
     },
     "required": ["thought", "action", "command", "intent"],
@@ -142,11 +160,13 @@ JSON_INSTRUCTIONS = """\
 Reply with exactly one JSON object and nothing else:
 {"thought": "<your reasoning, brief>", "action": "command", "command": "<what to type>",
  "intent": "<one sentence: what you expect>", "notes": "<optional: full updated notes>",
- "subgoal": "<optional: new subgoal>", "notebook": ["<optional: short item>", "..."]}
+ "subgoal": "<optional: new subgoal>", "notebook": ["<optional: short item>", "..."],
+ "notebookAdd": ["<optional: item to append>"], "notebookDrop": ["<optional: number or word>"]}
 To save or restore instead, set "action" to "save" or "restore", put the slot name in "slot"
 and leave "command" empty.
-"notebook" replaces the whole list (up to 8 short items): copy forward what matters and drop
-what you have used or solved."""
+"notebook" replaces the whole list (up to 8 short items); "notebookAdd" appends without
+re-sending it; "notebookDrop" removes by the number shown in NOTEBOOK, or by a word from the line.
+Use add/drop for one-item changes — they cannot lose the lines you did not mention."""
 
 
 def action_from_json(text: str) -> tuple[Action, str]:
@@ -168,12 +188,15 @@ Reply in this format (each label at the start of a line):
 THOUGHT: <your reasoning, brief>
 NOTES: <optional: full updated notes, may span several lines>
 NOTEBOOK: <optional: short items separated by | — it replaces the list>
+NOTEBOOK-ADD: <optional: items separated by | to append>
+NOTEBOOK-DROP: <optional: numbers or words separated by | to remove>
 SUBGOAL: <optional: new subgoal>
 INTENT: <one sentence: what you expect>
 COMMAND: <exactly what to type into the game>
 To save or restore instead of a command, write SAVE: <slot> or RESTORE: <slot> in place of COMMAND."""
 
-_LABELS = ("THOUGHT", "NOTES", "NOTEBOOK", "SUBGOAL", "INTENT", "COMMAND", "SAVE", "RESTORE")
+_LABELS = ("THOUGHT", "NOTES", "NOTEBOOK-ADD", "NOTEBOOK-DROP", "NOTEBOOK", "SUBGOAL",
+           "INTENT", "COMMAND", "SAVE", "RESTORE")
 _LABEL_RE = re.compile(r"^\s*[*_#]*\s*(" + "|".join(_LABELS) + r")\s*[*_]*\s*:\s*[*_]*\s*", re.I | re.M)
 
 
@@ -187,6 +210,8 @@ def action_from_text(text: str) -> tuple[Action, str]:
     thought = fields.get("THOUGHT", "")
     common: dict[str, Any] = dict(intent=fields.get("INTENT", ""), notes=fields.get("NOTES") or None,
                                   notebook=_items(fields.get("NOTEBOOK")),
+                                  notebook_add=_items(fields.get("NOTEBOOK-ADD")),
+                                  notebook_drop=_refs(fields.get("NOTEBOOK-DROP")),
                                   subgoal=fields.get("SUBGOAL") or None)
     for kind in ("SAVE", "RESTORE"):
         if fields.get(kind):
@@ -264,6 +289,27 @@ def _items(v: Any) -> list[str] | None:
         return [p for p in (p.strip(" -•\t") for p in parts) if p]
     if isinstance(v, (list, tuple)):
         return [str(p) for p in v if str(p).strip()]
+    return None
+
+
+def _refs(v: Any) -> list[int | str] | None:
+    """Notebook removals: numbers as shown in the block, or words from the line."""
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return [int(v)]
+    if isinstance(v, str):
+        if "|" in v or "\n" in v:
+            return _refs([p.strip() for p in re.split(r"\s*\|\s*|\n", v) if p.strip()])
+        v = [v.strip()]
+    if isinstance(v, (list, tuple)):
+        out: list[int | str] = []
+        for item in v:
+            text = str(item).strip()
+            if not text:
+                continue
+            out.append(int(text) if text.lstrip("-").isdigit() else text)
+        return out
     return None
 
 

@@ -19,14 +19,23 @@ notebook, your subgoal, and your save options. Facts in STATE come from the game
 possible.
 
 # How to keep notes
-You have two places to write things down, and a human player would use both:
-- NOTES: a paragraph or page. Use it for reasoning that spans the whole game — the shape of the
-  puzzle you are working out, what you suspect about a character, your plan.
-- NOTEBOOK: a list of up to 8 short lines, like the margin of a map. Use it for things you would
-  otherwise forget: "brass key is in the shed", "the well kills you — don't jump", "come back to
-  the locked door when I have the key", "the shopkeeper wants the leaflet". Write it whenever you
-  learn something worth keeping, and keep the list current: it is replaced whole each time you send
-  it, so copy forward what still matters and drop what you have used up.
+You have two places to write things down, and a human player would use both. Write to them
+*whenever* you learn something worth keeping — a fact about the world, a danger, a locked door,
+an item you left somewhere, a person who wants something, your guess at the puzzle. Do not wait
+until the end of the game: the older turns drop out of what you can see, and this is what you will
+still have.
+
+- NOTES: a paragraph or page, replaced wholesale. Use it for reasoning that spans the whole game —
+  the shape of the puzzle you are working out, what you suspect about a character, your plan.
+- NOTEBOOK: up to 8 short numbered lines, like the margin of a map — "brass key in the shed",
+  "well kills you", "shopkeeper wants the leaflet", "come back to the door with the key".
+  Three ways to change it, and each is optional on any turn:
+    "notebook": ["...", "..."]            replace the whole list
+    "notebookAdd": ["..."]                append, without re-sending the rest
+    "notebookDrop": ["2"] or ["well"]     remove by its number in the NOTEBOOK block, or by a word
+  Prefer add/drop for a single change: they cannot lose the lines you did not mention. Replacing
+  the list means copying forward everything you still want. When it is full the new line is
+  refused rather than overwriting an old one, so drop what you have finished with first.
 Both are re-sent every turn, so they cost context. Concrete and short beats long and vague.
 
 # How to play well
