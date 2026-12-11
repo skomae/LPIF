@@ -210,3 +210,13 @@ Some games end several ways. `--endings single` (the default) stops at the first
 `--endings all` records each ending and restarts to hunt for another. Endings are told apart by the
 game's own closing scene, not by its "*** You have won ***" marker, and the ENDINGS SEEN line in STATE
 lists what has already been found. The browser app has the same setting in the settings drawer.
+
+## The interpreter's object table is hidden but used
+
+The agent's STATE no longer lists the interpreter's object table. Its names are the parser's
+spelling, not prose — `fountabowl`, `(players_coin)`, `(missingOutside)` — and the model could not use
+them for anything except copying them into its notebook. The table is still read every turn, and
+`ifagent/vocab.py` correlates it with what the game actually printed: `fountabowl` is recognised as
+"fountain bowl", `electricrch` as "an electric torch", and a refused command that is close to
+something in the room is told the game's own name for it. `tools/measure-objects.py` reports what the
+correlation recovers, because "it feels better" is not a measurement.

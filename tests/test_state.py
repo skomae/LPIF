@@ -362,3 +362,33 @@ def test_endings_survive_a_save_and_a_restore():
     assert len(fresh.endings) == 1
     assert fresh.note_ending("*** You have died ***\nThe well swallows you.", False) is None, \
         "a restored ending is still an ending we have seen"
+
+
+def test_the_object_table_is_not_shown_but_is_used_to_name_things():
+    s = state_with_game([])
+    s.apply("look", TurnResult(text="A fountain bowl sits on the floor of the cave."),
+            Facts(objects_here=["fountabowl", "(missingCave)", "pig"]))
+    rendered = s.render()
+    assert "OBJECTS HERE" not in rendered, "the raw table is noise the model started copying"
+    assert "fountabowl" not in rendered
+    assert s.object_aliases["fountabowl"] == "fountain bowl"
+    # and the alias is what a reader sees
+    s.inventory, s.inventory_from_game = ["fountabowl"], True
+    assert "fountain bowl" in s.render()
+
+
+def test_taking_a_thing_records_the_games_own_name_for_it():
+    s = state_with_game([])
+    s.apply("look", TurnResult(text="A fountain bowl sits on the floor."),
+            Facts(objects_here=["fountabowl"]))
+    s.apply("take bowl", TurnResult(text="Taken."), Facts(objects_here=["fountabowl"]))
+    assert s.inventory == ["fountabowl"], "one object, the name the parser knows"
+
+
+def test_vocab_matches_what_a_person_would_call_it():
+    from ifagent import vocab
+    assert vocab.alias("fountabowl", "A fountain bowl sits on the floor.") == "fountain bowl"
+    assert vocab.alias("(players_coin)", "The player's coin glints.") == "player's coin"
+    assert not vocab.presentable("(missingOutside)")
+    assert vocab.closest("lantern", ["lamp", "brass lantern"])[0] == "brass lantern"
+    assert vocab.closest("pig", ["pig"]) == ("pig", 1.0)

@@ -6,6 +6,7 @@ import re
 import hashlib
 from dataclasses import dataclass, field
 
+from . import vocab
 from .backends.base import Facts, TurnResult
 
 DIRECTIONS = {
@@ -115,6 +116,7 @@ class GameState:
     inventory_from_game: bool = False  # True when the interpreter told us, not parsed from text
     inventory_stale: bool = False      # a command may have changed it and we could not tell
     objects_here: list[str] = field(default_factory=list)
+    object_aliases: dict[str, str] = field(default_factory=dict)   # table name -> the game's words
     valid_actions: list[str] = field(default_factory=list)
     last_output: str = ""
     automap: AutoMap = field(default_factory=AutoMap)
@@ -153,18 +155,26 @@ class GameState:
                 self.max_score = int(m.group(1))
         self.moves = moves if moves is not None else self.moves + (1 if command is not None else 0)
 
-        if facts.inventory is not None:
-            self.inventory, self.inventory_from_game = facts.inventory, True
-            self.inventory_stale = False
-        elif command is not None and command.lower().strip() in _INV_CMDS:
-            # The game answered the question, so this is its answer — not our guess at one. (It was
-            # marked as "unknown" afterwards, which made a fresh INVENTORY look like it had failed.)
-            self.inventory, self.inventory_from_game = _parse_inventory(result.text), True
-            self.inventory_stale = False
+        if command is not None and command.lower().strip() in _INV_CMDS:
+            # The player asked the game, so the game's *words* are the answer. The interpreter's
+            # table is authoritative about names the parser accepts but spells them badly
+            # ("electricrch" for "an electric torch"), so it is only a fallback here.
+            parsed = _parse_inventory(result.text)
+            self.inventory = parsed or (facts.inventory or [])
+            self.inventory_from_game, self.inventory_stale = True, False
+        elif facts.inventory is not None:
+            self._reconcile_inventory(facts.inventory)
+            self.inventory_from_game, self.inventory_stale = True, False
         elif command is not None:
             self.track_inventory(command, result.text)
         if facts.objects_here is not None:
             self.objects_here = facts.objects_here
+            # The table is not prose ("fountabowl"); the game's own text is. Correlate the two so
+            # the reader sees the words it just read and the matcher still knows the parser's name.
+            # Accumulate: an inventory reply names no scenery, so recomputing from it alone would
+            # throw away the aliases learned from the room description a turn earlier.
+            self.object_aliases.update(vocab.aliases(
+                [n for n in self.objects_here if vocab.presentable(n)], result.text or ""))
         if facts.valid_actions is not None:
             self.valid_actions = facts.valid_actions
 
@@ -232,10 +242,28 @@ class GameState:
             else:
                 self.inventory_stale = True
 
+    def _reconcile_inventory(self, names: list[str]) -> None:
+        """Adopt the table's names without un-learning the ones the game spelled properly.
+
+        The table is right about what the parser accepts and wrong about how to spell it, and it is
+        re-read every turn — so a clean "an electric torch" from the game's own INVENTORY answer was
+        being replaced by "electricrch" on the very next move. When a table name looks like something
+        we already hold, we keep ours.
+        """
+        kept = []
+        for name in names:
+            hit = vocab.closest(name, self.inventory, cutoff=0.8)
+            kept.append(hit[0] if hit else name)
+        self.inventory = kept
+
     def _remember_carrying(self, obj: str) -> None:
         name = obj.strip()
         if not name:
             return
+        # "bowl" and "fountain bowl" are the same thing; the table says which the parser knows.
+        hit = vocab.closest(name, self.objects_here + self.inventory, cutoff=0.8)
+        if hit and vocab.normalise(hit[0]) != vocab.normalise(name):
+            name = hit[0]
         low = name.lower()
         if any(low in item.lower() or item.lower() in low for item in self.inventory):
             return
@@ -331,18 +359,18 @@ class GameState:
             parts.append(f"ENDINGS SEEN: {len(self.endings)} distinct{more} — {listed}")
         if self.inventory:
             if self.inventory_from_game:
-                parts.append("INVENTORY (from the game): " + ", ".join(self.inventory))
+                parts.append("INVENTORY (from the game): " +
+                             ", ".join(self.display_name(i) for i in self.inventory))
             else:
                 # Not the game's answer, only what we remember it said. Saying so is the difference
                 # between a hint the model can trust and a fact it will act on blindly.
                 why = "; something may have changed it since" if self.inventory_stale else ""
                 parts.append(f"INVENTORY (your reminder, not the game's answer — type INVENTORY to "
-                             f"confirm{why}): " + ", ".join(self.inventory))
+                             f"confirm{why}): " +
+                             ", ".join(self.display_name(i) for i in self.inventory))
         else:
             parts.append("INVENTORY: " + ("empty (from the game)" if self.inventory_from_game
                                           else "(unknown — type INVENTORY to confirm)"))
-        if self.objects_here:
-            parts.append("OBJECTS HERE: " + ", ".join(self.objects_here))
         if self.valid_actions and for_agent:
             parts.append("SOME VALID ACTIONS HERE: " + "; ".join(self.valid_actions[:30]))
         parts.append(f"MAP ({len(self.automap.rooms)} rooms; * = you are here):\n" + (self.automap.render(self.room) or "  (nothing yet)"))
@@ -358,6 +386,20 @@ class GameState:
         if self.commands:
             parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))
         return "\n".join(parts)
+
+    def display_name(self, name: str) -> str:
+        """The game's own words for a table name, when we have found them; else the name itself.
+
+        "(players_coin)" becomes "player's coin"; "fountabowl" becomes "fountain bowl". Used only for
+        what a reader sees — matching still uses the parser's name.
+        """
+        if name in self.object_aliases:
+            return self.object_aliases[name]
+        # Only the interpreter's parenthesised leftovers need cleaning ("(players_coin)"); a game's
+        # own "(on fire)" or "(being worn)" is information and stays.
+        if name.strip().startswith("("):
+            return name.strip().strip("()").replace("_", " ").strip() or name
+        return name
 
     def set_notebook(self, items: list[str]) -> tuple[list[str], list[str]]:
         """Clean the model's notebook. Returns (kept, dropped).
@@ -623,41 +665,6 @@ def _clean_item(raw: object) -> str:
 # the command was rejected by the game's vocabulary rather than by its own reasoning.
 
 
-# Verbs that move things into and out of the player's hands, and the words games use to confirm it.
-_TAKE_VERBS = {"take", "get", "grab", "pick", "buy", "steal", "wear", "wield", "remove"}
-_RELEASE_VERBS = {"drop", "put", "place", "give", "throw", "discard", "insert"}
-_CONSUME_VERBS = {"eat", "drink", "consume", "break", "burn", "light", "cut", "fill", "empty", "pour",
-                  "smash", "destroy", "throw"}
-_INV_TAKEN = re.compile(r"\b(taken?|you (?:take|pick up|get|now have|are now carrying)|"
-                        r"ok(?:ay)?,? you (?:take|pick|now have))\b", re.I)
-_INV_DROPPED = re.compile(r"\b(dropped?|you (?:drop|put|place|give|throw|discard)|"
-                          r"you are (?:no longer|not) carrying)\b", re.I)
-_INV_EMPTY = re.compile(r"(empty[- ]handed|carrying nothing|not carrying anything|have nothing)", re.I)
-_INV_CLAUSE = re.compile(r"^(in addition,?\s*)?(you are carrying|you have|you're carrying|you are wearing|"
-                         r"you're wearing|grunk have|carrying)(\s+in (?:your|my) hand)?\s*:?\s*", re.I)
-_INV_DETERMINERS = {"a", "an", "the", "some", "your", "my", "his", "her", "its", "two", "three",
-                    "four", "five", "several", "many", "pair", "set"}
-_INV_REFUSED = re.compile(r"(can'?t|cannot|won'?t fit|(?:not|hardly) portable|too heavy|"
-                          r"already (?:have|carrying)|don'?t have|not holding|nothing to)", re.I)
 
-
-def _object_of(command: str) -> str | None:
-    """The thing a command acts on: "take the brass key from the purse" -> "brass key"."""
-    words = command.split()
-    if len(words) < 2:
-        return None
-    if words[0].lower() == "pick" and len(words) > 2 and words[1].lower() == "up":
-        words = words[2:]
-    else:
-        words = words[1:]
-    stop = {"in", "into", "on", "onto", "from", "with", "to", "at", "for", "under", "behind", "off"}
-    kept: list[str] = []
-    for word in words:
-        if word.lower() in stop:
-            break
-        kept.append(word)
-    while kept and kept[0].lower() in {"the", "a", "an", "my", "your", "his", "her", "its"}:
-        kept.pop(0)
-    return " ".join(kept).strip().rstrip(".,") or None
 
 
