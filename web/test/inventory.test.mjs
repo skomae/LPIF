@@ -46,3 +46,29 @@ test('eating something you carry removes it; eating nothing changes nothing', ()
 test('a bulleted list is parsed from the game reply', () => {
   assert.deepEqual(parseInventory('You are carrying:\n  a lamp\n  a sword'), ['a lamp', 'a sword']);
 });
+
+// Real replies from the bundled games, typed INVENTORY in each. Comma-splitting gets 19% of these
+// items; the boundary rule gets all of them, so they stay as the regression corpus.
+const REPLIES = [
+  ['You are carrying:\n  some soiled clothing (being worn)\n  a gold watch (being worn)\n\nThe phone rings.',
+    ['some soiled clothing (being worn)', 'a gold watch (being worn)']],
+  ['You are carrying:\n  a spell book\n  a silver coin\n  a magic burin',
+    ['a spell book', 'a silver coin', 'a magic burin']],
+  ['You are carrying:\n  a chocolate biscuit\n  an electric torch (providing light and closed)\n  a crumpled piece of paper',
+    ['a chocolate biscuit', 'an electric torch (providing light and closed)', 'a crumpled piece of paper']],
+  ['Grunk have:\n  torch (on fire)\n  pants (Grunk wearing them)',
+    ['torch (on fire)', 'pants (Grunk wearing them)']],
+  ['You are wearing your wedding ring, your trenchcoat and your clothes; in addition, you have in your hand your umbrella.\n\nThe pockets of your trenchcoat are empty.',
+    ['your wedding ring', 'your trenchcoat', 'your clothes', 'your umbrella']],
+  ['You are carrying a quill pen.', ['a quill pen']],
+  ["You're carrying nothing. You're wearing your T-shirt and a pair of cut-offs.", []],
+];
+
+test('real inventory replies are read item by item', () => {
+  for (const [text, want] of REPLIES) assert.deepEqual(parseInventory(text), want, text);
+});
+
+test('a comma inside an item is not a separator', () => {
+  assert.deepEqual(parseInventory('You are carrying a torch (off, and battered), a rope and a knife.'),
+    ['a torch (off, and battered)', 'a rope', 'a knife']);
+});

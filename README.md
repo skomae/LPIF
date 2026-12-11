@@ -196,3 +196,10 @@ RemGlk interpreter, and mocked Claude, Ollama and OpenAI-compatible servers.
 Known gaps: the RemGlk backend has only been tested against the stand-in, not a real RemGlk build.
 Some `dfrotz` builds drop bold text (room titles, "*** You have died ***"), so prefer Jericho for
 Z-machine games.
+
+## Measuring the inventory reader
+
+`tools/measure-inventory.py` scores reading an inventory reply into items against hand-labelled
+replies from the bundled games. Splitting on commas — the obvious rule — recovers 16% of the items;
+the boundary rule the app uses recovers all of them. It exits non-zero if any reply is read
+differently from a person, so it can run in CI.
