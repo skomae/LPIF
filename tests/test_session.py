@@ -5,11 +5,20 @@ import pytest
 from ifagent.backends import TurnResult, open_game
 from ifagent.config import resolve_model
 from ifagent.providers.scripted import ScriptedProvider
-from ifagent.session import AgentAction, Finished, Session, SessionConfig
+from ifagent.session import AgentAction, Finished, MoveLimit, Session, SessionConfig
 
 from .conftest import WALKTHROUGH
 
 pytest.importorskip("jericho")
+
+
+async def _wait_for(cond, timeout=3.0):
+    """Poll a session-level condition; the loop under test only advances at await points."""
+    end = asyncio.get_running_loop().time() + timeout
+    while not cond():
+        if asyncio.get_running_loop().time() > end:
+            raise AssertionError(f"timed out waiting for {cond!r}")
+        await asyncio.sleep(0.01)
 
 
 def make(testgame, commands, tmp_path, **cfg):
@@ -319,3 +328,58 @@ async def test_a_refusal_names_the_closest_thing_the_game_knows(testgame, tmp_pa
     hint = session._warnings[-1]
     assert "'fountain bowl'" in hint, "quote the game's own words, not the table's spelling"
     assert "fountabowl" not in hint
+
+
+async def test_the_move_limit_waits_for_another_budget_instead_of_ending(testgame, tmp_path):
+    # Two live runs (i-0 and Advent) played 400 good moves and were thrown away mid-puzzle with
+    # "move limit (400)". With extend_moves on the session parks at the limit instead, and one
+    # grant of :more buys another budget of the same size, in the same game, with the same memory.
+    session, provider, events = make(testgame, ["look", "look", "look", "look", "look"],
+                                     tmp_path, max_moves=2, extend_moves=True)
+
+    async def driver():
+        await _wait_for(lambda: session.waiting_for_moves)
+        assert session.cfg.max_moves == 2 and session.finished is None, "it waits, it does not finish"
+        session.extend_moves()                       # the size of the budget it started with
+        await _wait_for(lambda: session.agent_moves >= 3)
+        session.stop("enough")
+
+    fin, _ = await asyncio.gather(session.run(), driver())
+    assert fin.reason == "enough"
+    assert session.cfg.max_moves == 4 and fin.summary["max_moves"] == 4
+    assert fin.summary["agent_moves"] >= 3, "the run played past the old limit"
+    notice = [e for e in events if isinstance(e, MoveLimit)]
+    assert notice and notice[0].limit == 2 and notice[0].step == 2
+    assert any(getattr(e, "text", "").startswith("Move limit raised to 4") for e in events)
+
+
+async def test_without_extend_moves_the_limit_still_ends_the_run(testgame, tmp_path):
+    # Headless and bench runs have nobody to ask, and their move budgets have to stay comparable.
+    session, _, events = make(testgame, ["look", "look", "look"], tmp_path, max_moves=2)
+    fin = await session.run()
+    assert fin.reason == "move limit (2)"
+    assert not any(isinstance(e, MoveLimit) for e in events)
+
+
+async def test_a_player_command_is_not_stuck_behind_the_move_limit(testgame, tmp_path):
+    # The player typing '> inventory' at the limit prompt must reach the game: the limit stops the
+    # agent spending moves, not the person at the keyboard.
+    session, _, _ = make(testgame, ["look"], tmp_path, max_moves=1, extend_moves=True)
+
+    async def driver():
+        await _wait_for(lambda: session.waiting_for_moves)
+        session.player_command("inventory")
+        await _wait_for(lambda: session.player_moves >= 1)
+        session.stop("enough")
+
+    fin, _ = await asyncio.gather(session.run(), driver())
+    assert fin.reason == "enough"
+    assert "inventory" in session.state.commands
+    assert session.agent_moves == 1, "the player's turn must not spend the agent's budget"
+
+
+def test_extend_moves_defaults_to_the_starting_budget(testgame, tmp_path):
+    session, _, _ = make(testgame, [], tmp_path, max_moves=400)
+    assert session.move_step == 400
+    assert session.extend_moves() == 800
+    assert session.extend_moves(100) == 900

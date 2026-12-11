@@ -77,6 +77,7 @@ the same games on a Z-machine interpreter in the page, with your own model key (
 | `:goal TEXT` | Give the AI a new goal |
 | `:mode auto\|step\|manual\|pause` | Change mode (also F2–F5) |
 | `:notes TEXT` | Replace the AI's notes |
+| `:more [N]` | Another N moves after the move limit (default: the same budget again) |
 | `:help`, `:quit` | |
 
 Modes:
@@ -85,6 +86,12 @@ Modes:
   `n WHY` to reject it (the AI is told why).
 - **manual**: you play and the AI watches. Switch back to auto and it carries on from there.
 - **pause**: nothing runs.
+
+When the move budget runs out the run does not end. It stops spending moves, says so, and waits —
+the game, the map, the notes, the notebook and the slots all stay loaded — and `:more` grants another
+budget the size of the one it started with (400 by default, so 400 → 800 → 1200) so it can finish the
+puzzle instead of being thrown away at the best part. `--headless` and `bench` still stop at the limit:
+nobody is there to ask, and their budgets have to stay comparable.
 
 ## Saves are earned
 

@@ -56,6 +56,16 @@ that follows. `readChar()` auto-answers with Enter so "press SPACE" screens do n
 mode — not just auto — so it cannot run ahead of the person watching. The agent shows the
 countdown in its pane header. The same setting exists in the terminal app as `--cooldown`.
 
+## The move limit
+
+`maxMoves` (the **Max moves** field in settings) is one budget, not a death sentence. When the agent
+has spent it the run stops with `Run finished — move limit (N)` and the log offers **play another N
+moves**: the same game, map, notes, notebook, slots and transcript carry on from where it stopped.
+The grant is kept out of `settings`, so the configured budget is not rewritten by using it.
+
+It is a budget the person watching grants, so `extendMoves()` refuses while a run is in flight; the
+button appears only on the finished notice, and it works because `run()` is restartable.
+
 ## Deploy
 
     rsync -az --delete -e "ssh -p 51821" web/ skomae@fr1.x0t.cc:/var/www/lpif/

@@ -23,8 +23,8 @@ from textual.css.query import NoMatches
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Footer, Header, Input, RichLog, Static
 
-from .session import (AgentAction, AgentText, AgentThinking, Finished, GameText, Info, ModeChanged, Session,
-                      StateChanged, TurnStarted, UsageUpdate)
+from .session import (AgentAction, AgentText, AgentThinking, Finished, GameText, Info, ModeChanged, MoveLimit,
+                      Session, StateChanged, TurnStarted, UsageUpdate)
 from .state import NOTEBOOK_MAX
 
 HELP = """\
@@ -34,6 +34,7 @@ HELP = """\
   :goal TEXT      give the AI a new goal
   :mode auto|step|manual|pause
   :notes TEXT     replace the AI's notes
+  :more [N]       another N moves after the move limit (default: the same budget again)
   :quit           stop and exit
 [b]Step mode[/b] (the AI proposes, you decide)
   Enter / y       run the proposed move
@@ -196,6 +197,12 @@ class IFAgentApp(App):
                 f"moves {s['agent_moves']} · restores {s.get('restores', 0)} · ${s['cost_usd']:.4f}"
                 + (f"\n[{DIM}]Log: {escape(s['log_dir'])}[/]" if s.get("log_dir") else "")
                 + f"\n[{DIM}]Ctrl+Q to quit.[/]"))
+        elif isinstance(ev, MoveLimit):
+            game.write(Text.from_markup(
+                f"\n[bold {LEVEL_STYLE['warn']}]Move limit ({ev.limit}) reached.[/] "
+                f"[{DIM}]Nothing is lost — same game, same map, same notes. Type [/]"
+                f"[bold {ACCENT}]:more[/][{DIM}] to let it play another {ev.step} moves, "
+                f"or [/][bold {ACCENT}]:quit[/][{DIM}] to stop here.[/]"))
         elif isinstance(ev, ModeChanged):
             self.query_one("#input", Input).placeholder = (
                 "Game command (manual mode) · :mode auto to hand back" if ev.mode == "manual"
@@ -246,6 +253,7 @@ class IFAgentApp(App):
         st = self.session.provider.stats
         mode = self.session.mode.upper()
         pending = self.session.awaiting_approval
+        more = self.session.waiting_for_moves
         bits = [f"[b]{mode}[/b]", f"moves {self.session.agent_moves}/{self.session.cfg.max_moves}",
                 f"calls {st.calls}", f"tokens {st.tokens_in:,}→{st.tokens_out:,}"]
         if st.cache_read:
@@ -255,9 +263,11 @@ class IFAgentApp(App):
             bits.append(f"format {st.protocol}")
         if pending:
             bits.append("[b]waiting for you: Enter = run · e CMD = edit · n WHY = reject[/b]")
+        elif more:
+            bits.append(f"[b]move limit — :more for another {self.session.move_step}, :quit to stop[/b]")
         status = self.query_one("#status", Static)
         status.update(" · ".join(bits))
-        status.set_class(pending, "pending")
+        status.set_class(pending or more, "pending")
 
     # ------------------------------------------------------------------ input
     def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -301,6 +311,14 @@ class IFAgentApp(App):
             s.state.notes = arg
             s.say(f"I replaced your notes with: {arg}" if arg else "I cleared your notes.")
             self._refresh_state()
+        elif cmd == "more":
+            if s.finished is not None:
+                self.notify("The run has finished — :more applies while it is waiting at the move limit.",
+                            severity="warning")
+            else:
+                step = int(arg) if arg.isdigit() else s.move_step
+                granted = s.extend_moves(step)
+                self.notify(f"Another {step} moves — budget now {granted}.", timeout=4)
         elif cmd in ("quit", "q", "exit"):
             self.action_quit()
         elif cmd == "help":

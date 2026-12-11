@@ -101,6 +101,13 @@ class Finished:
     summary: dict
 
 
+@dataclass
+class MoveLimit:
+    """The budget is spent and the run is waiting, not over: `extend_moves()` buys another."""
+    limit: int
+    step: int
+
+
 # --------------------------------------------------------------------------- config
 
 @dataclass
@@ -108,6 +115,7 @@ class SessionConfig:
     goal: str = ""
     mode: str = "auto"
     max_moves: int = 400
+    extend_moves: bool = False       # at the move limit, wait for another budget instead of stopping
     max_cost: float | None = None
     max_deaths: int = 20
     save_mode: str = "earned"
@@ -150,6 +158,11 @@ class Session:
         self.finished: Finished | None = None
         self.agent_moves = 0
         self.player_moves = 0
+        # One grant of more moves buys another budget the size of the one the run started with,
+        # so a 400-move session extended twice reads 400 → 800 → 1200 and never drifts.
+        self._move_step = max(1, cfg.max_moves)
+        self._awaiting_more = False
+        self._announced_limit: int | None = None
         self._consecutive_failures = 0
         self._recent: list[str] = []
         self._recent_out: list[str] = []      # game output, whatever we typed
@@ -211,6 +224,29 @@ class Session:
     def awaiting_approval(self) -> bool:
         return self._decision is not None and not self._decision.done()
 
+    @property
+    def waiting_for_moves(self) -> bool:
+        """True while the run sits at its move limit waiting for `extend_moves()`."""
+        return self._awaiting_more
+
+    @property
+    def move_step(self) -> int:
+        """How many moves one grant buys: the size of the budget the run started with."""
+        return self._move_step
+
+    def extend_moves(self, moves: int | None = None) -> int:
+        """Grant another budget after the move limit. Returns the new limit.
+
+        The session keeps playing the same game, with its map, notes, notebook, saves and
+        transcript intact — this is not a restart and not a new run.
+        """
+        step = max(1, int(moves)) if moves is not None else self._move_step
+        self.cfg.max_moves += step
+        self.log.write("extend_moves", limit=self.cfg.max_moves, by=step)
+        self.emit(Info(f"Move limit raised to {self.cfg.max_moves} — {step} more moves to play.", "good"))
+        self._wake.set()
+        return self.cfg.max_moves
+
     def stop(self, reason: str = "stopped by player") -> None:
         self._stop_reason = reason
         if self._decision and not self._decision.done():
@@ -238,6 +274,9 @@ class Session:
                     break
                 reason = self._limit_reached()
                 if reason:
+                    if self.cfg.extend_moves and reason.startswith("move limit"):
+                        await self._await_more()
+                        continue
                     self._stop_reason = reason
                     break
                 if self.mode in ("pause", "manual"):
@@ -262,6 +301,37 @@ class Session:
             self.log.close()
             self.emit(fin)
         return fin
+
+    async def _await_more(self) -> None:
+        """Spend no more moves until the player grants another budget or stops the run.
+
+        Ending the run at the limit made a 400-move game deliver 400 moves and then throw the
+        session away mid-puzzle. With `extend_moves` on, the loop parks here instead: the app says
+        what happened and how to go on, and nothing is lost — the interpreter, the map, the notes,
+        the notebook, the slots and the transcript all stay live.
+
+        It also wakes for a player's own command (`_manual`), which must not wait behind a limit
+        it does not spend, and for advice; neither grants moves, so it parks again without
+        repeating the notice.
+        """
+        limit = self.cfg.max_moves
+        if self._announced_limit != limit:
+            self._announced_limit = limit
+            self.log.write("move_limit", limit=limit, step=self._move_step)
+            self.emit(MoveLimit(limit, self._move_step))
+        self._awaiting_more = True
+        try:
+            def still_waiting() -> bool:
+                return (self._stop_reason is None and self.agent_moves >= self.cfg.max_moves
+                        and self._manual.empty())
+            while still_waiting():
+                self._wake.clear()
+                if not still_waiting():     # it was granted between the check and the clear
+                    break
+                await self._wake.wait()
+        finally:
+            self._awaiting_more = False
+            self.emit(StateChanged(self.state))
 
     async def _dismiss_modal(self, result: TurnResult) -> tuple[TurnResult, str | None]:
         """Get out of a help menu or pager, which is not the game and eats every command.
@@ -715,6 +785,7 @@ class Session:
             "finish": self._stop_reason or "stopped", "won": s.won,
             "score": s.score, "max_score": s.max_score, "best_score": s.max_score_seen,
             "rooms": len(s.automap.rooms), "agent_moves": self.agent_moves, "player_moves": self.player_moves,
+            "max_moves": self.cfg.max_moves,
             "game_moves": s.moves, "deaths": s.deaths, "invalid_commands": s.invalid_commands,
             "model_calls": p.calls, "protocol": p.protocol, "protocol_failures": p.protocol_failures,
             "tokens_in": p.tokens_in, "tokens_out": p.tokens_out, "cache_read": p.cache_read,

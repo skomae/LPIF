@@ -178,7 +178,7 @@
         <input id="tempInput" type="number" step="0.1" min="0" max="2" value="0.7">
       </label>
       <label class="field">
-        <span>Max moves</span>
+        <span>Max moves <span class="dim">(one budget — another can be granted when it is spent)</span></span>
         <input id="maxMovesInput" type="number" min="1" max="5000" value="200">
       </label>
     </div>
@@ -284,6 +284,8 @@
       <li><b>Manual</b> — you play; the AI watches and learns from what you do.</li>
       <li><b>Pause</b> — stop the loop without losing the game.</li>
     </ul>
+    <p>When the AI has played its move budget it stops and nothing is lost: a button offers another
+      budget the same size, and it carries on in the same game with the same map and notes.</p>
     <p>Typing in the game box below the transcript always sends a command to the game yourself. The box at the bottom of the AI panel sends <i>advice</i> to the model instead.</p>
     <p class="dim small">Keys are kept in this browser's storage. Nothing is logged server-side, because there is no server: this is a static site.</p>
     <div class="sheet-actions"><button id="helpClose">Close</button></div>
