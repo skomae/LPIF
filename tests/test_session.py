@@ -100,3 +100,44 @@ async def test_goal_change_reaches_agent(testgame, tmp_path):
     await session.run()
     assert provider.system_notes == ["The player has set a new goal: Find the idol"]
     assert "GOAL: Find the idol" in provider.observations[0]
+
+
+async def test_a_save_taken_after_the_game_ends_is_refused(testgame, tmp_path):
+    # A live session saved the death screen itself to a slot called "restart", then restored into
+    # it eleven times: every command came back "Please give one of the answers above."
+    cmds = ["n", "e", "jump", "SAVE dead", "look"]
+    session, provider, _ = make(testgame, cmds, tmp_path, max_moves=5)
+    await session.run()
+    obs = "\n".join(provider.observations)
+    assert session.state.game_over
+    assert "Could not save" in obs and "death screen" in obs
+    with pytest.raises(KeyError):
+        session.saves.get("dead")
+
+
+async def test_restoring_a_slot_taken_at_the_end_says_it_is_a_dead_end(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["n", "e", "jump"], tmp_path, max_moves=3, save_mode="unlimited")
+    await session.run()
+    assert session.state.game_over, "the fixture death has to end the game for this test to mean anything"
+
+    # Forge what an older build could produce: a slot saved while the game was over.
+    snap = session.backend.save_state()
+    session.saves.save("deadend", (snap, session.state.snapshot()), session.state.room, None, session.state.moves)
+    assert session.saves.get("deadend").snapshot[1]["game_over"] is True
+
+    await session._restore("deadend")
+    text = session._pending_text[-1]
+    assert "cannot play from here" in text and "RESTART" in text
+    assert session.state.game_over, "the app must not believe it is playing again"
+
+
+async def test_repeating_guesses_at_a_prompt_raises_a_warning(testgame, tmp_path):
+    # The loop guard keyed on room+command+text never fired, because every guess is a new command.
+    session, _, _ = make(testgame, [], tmp_path)
+    for guess in ("no", "yes", "1", "options"):
+        session._check_loops(guess, "Please give one of the answers above.")
+    assert any("same answer whatever you type" in w for w in session._warnings), session._warnings
+    # Only once: the agent does not need the same complaint on every turn.
+    before = len(session._warnings)
+    session._check_loops("exit", "Please give one of the answers above.")
+    assert len(session._warnings) == before

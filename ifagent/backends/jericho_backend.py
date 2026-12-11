@@ -104,10 +104,12 @@ class JerichoBackend(GameBackend):
     def save_state(self) -> Any:
         return (self.env.get_state(), self._last_status)
 
-    def restore_state(self, snapshot: Any) -> TurnResult:
+    def restore_state(self, snapshot: Any, probe: bool = True) -> TurnResult:
         state, status = snapshot
         self.env.set_state(state)
         self._last_status = status
+        if not probe:
+            return TurnResult(text="", status=status)
         return self.send("look")
 
     def close(self) -> None:
