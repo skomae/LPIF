@@ -149,8 +149,10 @@ async def test_an_unknown_verb_is_explained_rather_than_called_a_broken_game(tes
     session, provider, _ = make(testgame, ["florb the key", "look"], tmp_path, max_moves=2)
     await session.run()
     said = provider.observations[1]
-    assert "not in this game's vocabulary" in said
-    assert "HELP" in said and "synonym" in said
+    assert "The game did not accept 'florb the key'" in said
+    assert "not in this game's vocabulary" not in said, \
+        "the app cannot know which part of the command the game disliked"
+    assert "HELP" in said and "Rephrase" in said
     assert "rejected commands in a row" not in said, "one refusal is not a pattern yet"
 
 
@@ -158,7 +160,7 @@ async def test_two_refusals_in_a_row_point_at_the_games_own_help(testgame, tmp_p
     session, provider, _ = make(testgame, ["florb", "xyzzy", "look"], tmp_path, max_moves=3)
     await session.run()
     obs = provider.observations
-    assert "2 rejected commands in a row" in obs[2], "the second refusal has to escalate"
+    assert "2 commands refused in a row" in obs[2], "the second refusal has to escalate"
     assert session._unknown_streak == 0, "a command it understood breaks the streak"
 
 

@@ -143,7 +143,9 @@ class GameState:
             self.inventory, self.inventory_from_game = facts.inventory, True
             self.inventory_stale = False
         elif command is not None and command.lower().strip() in _INV_CMDS:
-            self.inventory, self.inventory_from_game = _parse_inventory(result.text), False
+            # The game answered the question, so this is its answer — not our guess at one. (It was
+            # marked as "unknown" afterwards, which made a fresh INVENTORY look like it had failed.)
+            self.inventory, self.inventory_from_game = _parse_inventory(result.text), True
             self.inventory_stale = False
         elif command is not None:
             self.track_inventory(command, result.text)
@@ -186,13 +188,11 @@ class GameState:
             return
         verb = cmd.split()[0].lower()
         obj = _object_of(cmd)
-        # Once we are following the game's wording instead of its memory, the list is our
-        # recollection and must not be presented as the interpreter's answer.
-        self.inventory_from_game = False
         if _INV_EMPTY.search(text):
             self.inventory, self.inventory_from_game, self.inventory_stale = [], False, False
             return
         if verb in _TAKE_VERBS:
+            self.inventory_from_game = False      # from here on the list is our recollection
             if _INV_TAKEN.search(text):
                 if obj:
                     self._remember_carrying(obj)
@@ -201,6 +201,7 @@ class GameState:
                 self.inventory_stale = True
             return
         if verb in _RELEASE_VERBS:
+            self.inventory_from_game = False
             if _INV_DROPPED.search(text):
                 if obj:
                     self._forget_carrying(obj)
@@ -209,6 +210,7 @@ class GameState:
                 self.inventory_stale = True
             return
         if verb in _CONSUME_VERBS:
+            self.inventory_from_game = False
             # Eating, burning, pouring, breaking: the object may simply stop existing.
             if obj:
                 self._forget_carrying(obj)
@@ -530,7 +532,6 @@ def _clean_item(raw: object) -> str:
 
 # Public name: the session needs the same judgement when it decides whether to tell the model that
 # the command was rejected by the game's vocabulary rather than by its own reasoning.
-looks_invalid = _looks_invalid
 
 
 # Verbs that move things into and out of the player's hands, and the words games use to confirm it.
