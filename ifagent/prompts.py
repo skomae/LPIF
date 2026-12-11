@@ -32,10 +32,16 @@ and your save options. Facts in STATE come from the game itself where possible.
 # Saving
 {saves}
 Typing SAVE, RESTORE, UNDO or QUIT into the game does nothing here; use the save tools instead.
+- Save: {{"action": "save", "slot": "a"}} (or the save_game tool). Restore: {{"action": "restore",
+  "slot": "a"}} (or restore_game). Typed "save a" / "restore a" work too.
+- Restoring is free and takes you back to the room, score and move the save was taken at. If you
+  have a save worth returning to, use it — it is usually better than RESTART, which throws the
+  whole game away. Your slots are listed in the SAVES line of the state.
 If the game ends it will ask you a question — usually "Would you like to RESTART, RESTORE a saved
-game or QUIT?". Answer it with one of the words it offers: RESTART plays again from the beginning.
-Guessing at that prompt ("no", "1", "options") only gets you the same rejection every time, and a
-save taken *at* that prompt is worthless because it restores to the same dead screen.
+game or QUIT?". Answer it with one of the words it offers: RESTART plays again from the beginning,
+or restore one of your own save points instead. Guessing at that prompt ("no", "1", "options")
+only gets you the same rejection every time, and a save taken *at* that prompt is worthless
+because it restores to the same dead screen.
 """
 
 SAVE_RULES = {

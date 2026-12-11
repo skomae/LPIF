@@ -41,3 +41,40 @@ async def test_tui_step_mode_and_player_input(testgame, tmp_path):
         assert "Tool&#160;Shed" in svg or "Tool Shed" in svg
         assert "find&#160;the&#160;idol" in svg or "find the idol" in svg
     assert "did not let you do 'jump'" in "\n".join(provider.observations)
+
+
+async def test_a_phone_sized_terminal_stacks_the_panes_instead_of_overflowing(testgame, tmp_path):
+    # Three columns with min-widths added up to more than a phone screen, so text was pushed over
+    # the gutters and the right-hand pane ran off the edge.
+    backend = open_game(testgame, "jericho")
+    provider = ScriptedProvider(resolve_model("sonnet"), ["look"])
+    session = Session(backend, provider, SessionConfig(log_dir=str(tmp_path)), "testgame")
+    app = IFAgentApp(session)
+    async with app.run_test(size=(46, 30)) as pilot:
+        await pilot.pause(0.2)
+        width = app.size.width
+        assert "narrow" in app.screen.classes, "the narrow layout should switch on below 92 columns"
+        for sel in ("#game-col", "#think-col", "#state-col"):
+            region = app.query_one(sel).region
+            assert region.x >= 0 and region.right <= width, f"{sel} overflows: {region} vs {width}"
+            assert region.width == width, f"{sel} should use the full width when stacked: {region}"
+        # And it stacks rather than sitting side by side.
+        assert app.query_one("#game-col").region.y != app.query_one("#state-col").region.y
+        app.save_screenshot(str(tmp_path / "narrow.svg"))
+        assert (tmp_path / "narrow.svg").stat().st_size > 1000
+
+
+async def test_a_wide_terminal_keeps_three_columns_side_by_side(testgame, tmp_path):
+    backend = open_game(testgame, "jericho")
+    provider = ScriptedProvider(resolve_model("sonnet"), ["look"])
+    session = Session(backend, provider, SessionConfig(log_dir=str(tmp_path)), "testgame")
+    app = IFAgentApp(session)
+    async with app.run_test(size=(140, 40)) as pilot:
+        await pilot.pause(0.2)
+        assert "narrow" not in app.screen.classes
+        game = app.query_one("#game-col").region
+        think = app.query_one("#think-col").region
+        state = app.query_one("#state-col").region
+        assert game.y == think.y == state.y
+        assert state.right <= 140
+        assert game.width > think.width > state.width

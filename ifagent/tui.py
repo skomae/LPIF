@@ -28,23 +28,58 @@ HELP = """\
   n [why]         reject it (the AI sees why)
 [b]Keys[/b]  F2 auto · F3 step · F4 manual · F5 pause/resume · F1 help · Ctrl+Q quit"""
 
-LEVEL_STYLE = {"info": "cyan", "warn": "yellow", "error": "bold red", "good": "green"}
+LEVEL_STYLE = {"info": "#a9c4cf", "warn": "#e2b45c", "error": "#d97878", "good": "#8fb87a"}
+
+# Inline Rich styles, so they agree with the CSS palette instead of dragging in terminal cyan.
+ACCENT = "#d9a05b"
+DIM = "#9a8f7d"
+ROOM = "#e6c079"
 
 
 class IFAgentApp(App):
+    # A warm, dark palette with one amber accent, written as literals: the theme variables
+    # ($boost/$panel/$text-muted) resolved to a grey-violet that left the game text and the dim
+    # thinking text fighting each other, and the status bar reading as purple.
     CSS = """
+    Screen { background: #14110e; color: #e9e0cf; }
+    Header { background: #201b16; color: #d9a05b; }
+    Footer { background: #201b16; color: #8f8474; }
+    Footer > .footer--key { background: #2a231c; color: #d9a05b; }
+    Footer > .footer--description { color: #8f8474; }
+
+    /* Scrollbars are styled on the scrolling widget, not on Screen — left on the theme they
+       stayed terminal-blue and read as a bright seam between the panes. */
+    #game, #thinking, #state, VerticalScroll, #panes {
+        scrollbar-background: #1a1612;
+        scrollbar-color: #4a3f33;
+        scrollbar-color-hover: #d9a05b;
+        scrollbar-color-active: #d9a05b;
+        background: #14110e;
+    }
+
     #panes { height: 1fr; }
-    #game-col { width: 2fr; }
-    #think-col { width: 1.4fr; }
-    #state-col { width: 1fr; min-width: 30; }
-    .pane-title { height: 1; background: $boost; color: $text-muted; padding: 0 1; }
-    #game { border: none; padding: 0 1; }
-    #thinking { padding: 0 1; color: $text-muted; height: 1fr; }
-    #live { padding: 0 1; color: $text-muted; height: auto; max-height: 12; }
-    #state { padding: 0 1; }
-    #status { height: 1; background: $panel; padding: 0 1; }
-    #status.pending { background: $warning 40%; }
-    #input { dock: bottom; }
+    #game-col { width: 2fr; min-width: 0; }
+    #think-col { width: 1.2fr; min-width: 0; }
+    #state-col { width: 1fr; min-width: 0; }
+
+    .pane-title { height: 1; background: #201b16; color: #d9a05b; padding: 0 1; text-style: bold; }
+    #game { border: none; padding: 0 1; background: #14110e; color: #e9e0cf; }
+    #thinking { padding: 0 1; color: #a89a86; height: 1fr; }
+    #live { padding: 0 1; color: #c3b5a0; height: auto; max-height: 10; }
+    #state { padding: 0 1; color: #ded4c2; }
+
+    #status { height: 1; background: #201b16; color: #cfc2ac; padding: 0 1; }
+    #status.pending { background: #3a2c1a; color: #f4dca6; text-style: bold; }
+    #input { dock: bottom; background: #1a1612; color: #e9e0cf; border: none; }
+    #input:focus { border: none; }
+
+    /* A phone terminal cannot hold three columns: they used to overflow their gutters, because
+       each pane carried a min-width that added up to more than the screen. Stack instead. */
+    Screen.narrow #panes { layout: vertical; }
+    Screen.narrow #game-col { width: 100%; height: 1fr; }
+    Screen.narrow #think-col { width: 100%; height: 5; }
+    Screen.narrow #state-col { width: 100%; height: 1fr; }
+    Screen.narrow .pane-title { background: #2a231c; }
     """
     BINDINGS = [
         Binding("f1", "help", "Help"),
@@ -69,10 +104,10 @@ class IFAgentApp(App):
         with Horizontal(id="panes"):
             with Vertical(id="game-col"):
                 yield Static("GAME", classes="pane-title")
-                yield RichLog(id="game", wrap=True, markup=True, auto_scroll=True, min_width=20)
+                yield RichLog(id="game", wrap=True, markup=True, auto_scroll=True, min_width=0)
             with Vertical(id="think-col"):
                 yield Static("AI THINKING", classes="pane-title")
-                yield RichLog(id="thinking", wrap=True, auto_scroll=True, min_width=20)
+                yield RichLog(id="thinking", wrap=True, auto_scroll=True, min_width=0)
                 yield Static(id="live")
             with Vertical(id="state-col"):
                 yield Static("STATE (the AI sees this too)", classes="pane-title")
@@ -86,10 +121,24 @@ class IFAgentApp(App):
         cfg = self.session.provider.cfg
         self.title = f"ifagent · {self.session.game_name}"
         self.sub_title = f"{cfg.name} ({cfg.server}:{cfg.model}) · saves: {self.session.saves.mode}"
+        self._apply_width(self.size.width)
         self.query_one("#input", Input).focus()
         self._refresh_state()
         self._refresh_status()
         self.run_worker(self.session.run(), exclusive=True, name="session")
+
+    def on_resize(self, event) -> None:
+        self._apply_width(event.size.width)
+
+    NARROW_WIDTH = 92
+
+    def _apply_width(self, width: int) -> None:
+        """One column on a phone, three above it. The panes used to keep their minimum widths and
+        push characters over the gutters instead of shrinking."""
+        try:
+            self.screen.set_class(width < self.NARROW_WIDTH, "narrow")
+        except Exception:      # during shutdown the screen may already be gone
+            pass
 
     # ------------------------------------------------------------------ session events
     def on_session_event(self, ev) -> None:
@@ -109,20 +158,20 @@ class IFAgentApp(App):
             think.write(Text(f"── turn {ev.turn} ──", style="dim"))
         elif isinstance(ev, GameText):
             if ev.command:
-                who = "" if ev.by == "agent" else f" [dim]({ev.by})[/]"
-                game.write(Text.from_markup(f"[bold yellow]> {escape(ev.command)}[/]{who}"))
+                who = "" if ev.by == "agent" else f" [{DIM}]({ev.by})[/]"
+                game.write(Text.from_markup(f"[bold {ACCENT}]> {escape(ev.command)}[/]{who}"))
             game.write(Text(ev.text))
             game.write("")
         elif isinstance(ev, AgentAction):
             a = ev.action
             what = a.command if a.kind == "command" else f"{a.kind.upper()} {a.slot}"
-            think.write(Text.assemble(("▶ ", "bold"), (what, "bold yellow"),
+            think.write(Text.assemble(("▶ ", f"bold {ACCENT}"), (what, f"bold {ACCENT}"),
                                       (f"   {a.intent}" if a.intent else "", "italic")))
             think.write("")
             if ev.pending:
                 self.notify(f"Proposed: {what}. Enter = run · e CMD = edit · n WHY = reject", timeout=4)
         elif isinstance(ev, Info):
-            style = LEVEL_STYLE.get(ev.level, "cyan")
+            style = LEVEL_STYLE.get(ev.level, ACCENT)
             game.write(Text.from_markup(f"[{style}]• {escape(ev.text)}[/]"))
         elif isinstance(ev, Finished):
             s = ev.summary
@@ -130,8 +179,8 @@ class IFAgentApp(App):
                 f"\n[bold]Finished: {escape(ev.reason)}[/] · score {s['score']}"
                 f"{'/' + str(s['max_score']) if s.get('max_score') else ''} · rooms {s['rooms']} · "
                 f"moves {s['agent_moves']} · restores {s.get('restores', 0)} · ${s['cost_usd']:.4f}"
-                + (f"\n[dim]Log: {escape(s['log_dir'])}[/]" if s.get("log_dir") else "")
-                + "\n[dim]Ctrl+Q to quit.[/]"))
+                + (f"\n[{DIM}]Log: {escape(s['log_dir'])}[/]" if s.get("log_dir") else "")
+                + f"\n[{DIM}]Ctrl+Q to quit.[/]"))
         elif isinstance(ev, ModeChanged):
             self.query_one("#input", Input).placeholder = (
                 "Game command (manual mode) · :mode auto to hand back" if ev.mode == "manual"
@@ -162,7 +211,7 @@ class IFAgentApp(App):
         head = Text.from_markup(
             f"[b]Goal[/b] {escape(s.goal)}\n"
             f"[b]Subgoal[/b] {escape(s.subgoal or '—')}\n\n"
-            f"[b]Room[/b] [yellow]{escape(s.room or '?')}[/]\n"
+            f"[b]Room[/b] [{ROOM}]{escape(s.room or '?')}[/]\n"
             f"[b]Score[/b] {score}   [b]Moves[/b] {s.moves}   [b]Deaths[/b] {s.deaths}   [b]Restores[/b] {s.restores}\n")
         inv = Text.from_markup("[b]Inventory[/b]\n" + (
             "\n".join(f"  • {escape(i)}" for i in s.inventory) if s.inventory
