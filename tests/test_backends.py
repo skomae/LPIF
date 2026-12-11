@@ -75,3 +75,12 @@ def test_dumb_dfrotz_walkthrough_and_replay_restore(testgame):
         for cmd in ["n", "e", "jump"]:
             r = g.send(cmd)
         assert r.game_over  # some dfrotz builds drop bold text, so the "*** You have died ***" banner may be missing
+
+
+def test_the_interpreter_help_menu_is_recognised_as_not_the_game():
+    from ifagent.backends.base import modal_screen
+    help_text = ("Curses   N = next subjectP = previous   RETURN = read subject  Q = resume game"
+                 "Information is available on the following subjects:")
+    assert modal_screen(help_text) == ("q", "the interpreter's help screen (N next / P previous / Q resume)")
+    assert modal_screen("[MORE]") == ("q", "a pager")
+    assert modal_screen("You are in a maze of twisty passages.") is None

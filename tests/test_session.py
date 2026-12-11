@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from ifagent.backends import open_game
+from ifagent.backends import TurnResult, open_game
 from ifagent.config import resolve_model
 from ifagent.providers.scripted import ScriptedProvider
 from ifagent.session import AgentAction, Finished, Session, SessionConfig
@@ -274,3 +274,38 @@ def test_a_win_ends_the_run_unless_we_are_hunting_endings(testgame, tmp_path):
     assert session._limit_reached() is not None, "the default still stops at the first win"
     session.cfg.stop_when_won = False
     assert session._limit_reached() is None, "hunting endings keeps the run alive"
+
+
+class _ModalBackend:
+    """Wraps the fixture backend so HELP opens a menu, exactly as an Inform game does."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.name = inner.name
+        self.opened = False
+
+    def __getattr__(self, item):
+        return getattr(self.inner, item)
+
+    def send(self, cmd):
+        if cmd.strip().lower() == "help":
+            self.opened = True
+            return TurnResult(text=("N = next subjectP = previous  RETURN = read subject  "
+                                    "Q = resume gameInformation is available on the following subjects:"))
+        if cmd.strip().lower() == "q" and self.opened:
+            result = self.inner.send("look")
+            return TurnResult(text="Tool Shed\nDusty shelves line the walls.", room=result.room,
+                              moves=result.moves, score=result.score)
+        return self.inner.send(cmd)
+
+
+async def test_help_opens_a_menu_and_the_session_closes_it(testgame, tmp_path):
+    backend = _ModalBackend(open_game(testgame, "jericho"))
+    provider = ScriptedProvider(resolve_model("sonnet"), ["help", "look"])
+    session = Session(backend, provider, SessionConfig(log_dir=str(tmp_path), max_moves=2, cooldown=0), "testgame")
+    session.subscribe(lambda e: None)
+    await session.run()
+    said = "\n".join(provider.observations)
+    assert "interpreter's help screen" in said, "the model is told what it was looking at"
+    assert "Dusty shelves" in provider.observations[1], "and the game resumed, so the turn was not wasted"
+    assert "Do not use HELP" in said

@@ -82,6 +82,21 @@ export function endPromptOf(text) {
  * above." Knowing the game has ended is what makes it possible to refuse that save, and to tell
  * the model which words the prompt actually accepts.
  */
+const MODALS = [
+  // The Inform help menu: N next / P previous / Q resume. It takes one key and eats commands.
+  { re: /(N\s*=\s*next subject|Q\s*=\s*resume game|information is available on the following subjects)/i,
+    key: 'q', why: "the interpreter's help screen (N next / P previous / Q resume)" },
+  { re: /(--\s*more\s*--|\[MORE\]|press (?:any key|space|return) to continue|\(type q to (?:quit|continue)\))/i,
+    key: 'q', why: 'a pager' },
+];
+
+/** A screen that is not the game and swallows commands, with the key that dismisses it. */
+export function modalScreen(text) {
+  const body = String(text || '').slice(0, 4000);
+  for (const m of MODALS) if (m.re.test(body)) return { key: m.key, why: m.why };
+  return null;
+}
+
 export function endingKind(text) {
   const body = String(text || '');
   if (/\*\*\*+\s*(you (?:have )?won|you win|you have completed|the end)[^*]*\*\*\*+/i.test(body)) return 'win';

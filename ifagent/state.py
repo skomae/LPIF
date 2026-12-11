@@ -380,6 +380,27 @@ class GameState:
         self.notebook = kept
         return kept, dropped
 
+    def notebook_echoes_state(self) -> list[str]:
+        """Notebook lines that only repeat what STATE already prints every turn.
+
+        In a live run the notebook filled with a map ("Outside-NE-Hole-E-FountaRoom; FR tunnels...")
+        and with the room's object list — all of it re-sent by the app already, and worse, stale as
+        soon as the player moves. The notebook is worth space only for what STATE cannot say.
+        """
+        echoes = []
+        for item in self.notebook:
+            low = item.lower()
+            if "→" in item or "->" in item or re.search(r"\b(map|exits?)\b", low):
+                echoes.append(item)
+                continue
+            bare = re.sub(r"^(?:(?:the|a|an)\s+)?(?:map|room|here|you are)\s*[:\-]\s*", "", low).strip()
+            if self.room and bare.startswith(self.room.lower()):
+                echoes.append(item)
+                continue
+            if self.inventory and low in {i.lower() for i in self.inventory}:
+                echoes.append(item)
+        return echoes
+
     def notebook_add(self, items: list[str]) -> tuple[list[str], list[str]]:
         """Append items without re-sending the page. Returns (added, refused).
 

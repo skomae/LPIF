@@ -4,8 +4,8 @@
 
 import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
-import { Digest, endingKind, endPromptOf, isEnding, turnLine } from './digest.js';
-import { NOTEBOOK_MAX, applyNotebook, asItems, renderNotebook } from './notebook.js';
+import { Digest, endingKind, endPromptOf, isEnding, modalScreen, turnLine } from './digest.js';
+import { NOTEBOOK_MAX, applyNotebook, asItems, echoesState, renderNotebook } from './notebook.js';
 import { trackInventory } from './inventory.js';
 
 export const DEFAULT_GOAL =
@@ -17,7 +17,11 @@ export const MODES = ['auto', 'step', 'manual', 'pause'];
 // (slots, and a token for a save), so the verb must not reach the game either — typing it
 // would otherwise save for free, bypassing the token rule the agent has to obey.
 const BLOCKED = new Set(['quit', 'q', 'script', 'unscript', 'transcript', 'noscript',
-  'save', 'restore', 'undo']);
+  'save', 'restore', 'undo',
+  // HELP opens the interpreter's own menu, not the game's: a modal screen that takes single keys,
+  // swallows the next commands and (before readChar yielded) froze the page. Nothing lost by
+  // refusing it — it never says anything about *this* game.
+  'help']);
 
 /**
  * Small in-browser models (135M–700M) drown in the full prompt's JSON schema and
@@ -530,6 +534,15 @@ export class Agent {
         this.warnings.push(`The notebook is full (${NOTEBOOK_MAX} items), so these were not ` +
           `written: ${edit.refused.join('; ')}. Drop one you have finished with, then add.`);
       }
+      if (!this.notebookEchoWarned) {
+        const echoes = echoesState(this.notebook, { room: this.room, inventory: this.inventory });
+        if (echoes.length >= 2) {
+          this.notebookEchoWarned = true;
+          this.warnings.push('Your notebook is restating what STATE already prints every turn — the ' +
+            'map, the room, the object list. Spend those lines on what STATE cannot say: who someone ' +
+            'is, what you tried and what it did, a place to return to and why.');
+        }
+      }
       if (edit.unmatched.length) {
         this.warnings.push(`Nothing in the notebook matched ${edit.unmatched.join(', ')} — items ` +
           `are numbered as shown in the NOTEBOOK block, or name a word from the line.`);
@@ -645,12 +658,7 @@ export class Agent {
     if (!cmd) return;
     const word = cmd.toLowerCase().split(/\s+/)[0];
     if (BLOCKED.has(word)) {
-      const hint = word === 'save'
-        ? 'Saving is an action: reply {"action":"save","slot":"a"} and it spends one token.'
-        : word === 'restore'
-          ? 'Restoring is an action: reply {"action":"restore","slot":"a"}. It is free.'
-          : `'${word}' is handled by the app, not the game.`;
-      this.pendingText.push(`> ${cmd}\n[Your command was not sent] ${hint}`);
+      this.pendingText.push(`> ${cmd}\n[Your command was not sent] ${this.blockedHint(word)}`);
       this.h.onInfo?.({ level: 'warn', text: `Blocked meta-command: ${cmd}` });
       return;
     }
@@ -667,10 +675,42 @@ export class Agent {
       this.h.onInfo?.({ level: 'error', text: err.message });
       return;
     }
+    ({ text } = await this.unstick(text));
     this.afterTurn(cmd, text, 'agent');
     // One line per agent turn, recorded against the output that turn produced, so the digest
     // and the chat window stay in step (see compressHistory).
     this.turnLines.push(turnLine({ command: cmd }, text));
+  }
+
+  /**
+   * Get out of the interpreter's help menu or a pager, which is not the game and eats commands.
+   *
+   * Typing HELP in an Inform game opens a menu that wants one key; every command typed at it
+   * vanishes, which reads as a frozen game. Pressing its own resume key turns that into a note.
+   */
+  async unstick(text) {
+    const modal = modalScreen(text);
+    if (!modal) return { text };
+    this.modalEscapes = (this.modalEscapes || 0) + 1;
+    const note = `That command opened ${modal.why}, which is not the game: it takes one key and ` +
+      `swallows any command typed at it. Do not use HELP or COMMANDS again — read the game's replies.`;
+    if (this.modalEscapes > 3) return { text, note };
+    let resumed = '';
+    try { resumed = await this.game.send(modal.key); } catch { /* the menu is gone either way */ }
+    this.pendingText.push(`[${modal.why} — closed with '${modal.key}']`);
+    this.warnings.push(note);
+    return { text: `${text}\n\n[${modal.why} — closed with '${modal.key}']\n${resumed}` };
+  }
+
+  /** Why a meta-verb the app intercepts was not sent, in words the model can use. */
+  blockedHint(word) {
+    if (word === 'help') {
+      return `HELP opens the interpreter's own menu, not this game's: it takes single keys and ` +
+        `swallows commands typed at it. Read the room description instead, or try "commands"/"info".`;
+    }
+    if (word === 'save') return 'Saving is an action: reply {"action":"save","slot":"a","name":"..."} and it spends one token.';
+    if (word === 'restore') return 'Restoring is an action: reply {"action":"restore","slot":"a"}. It is free.';
+    return `'${word}' is handled by the app, not the game.`;
   }
 
   /** A command typed by the person, straight into the game. */
@@ -691,9 +731,8 @@ export class Agent {
     }
     const word = cmd.toLowerCase().split(/\s+/)[0];
     if (BLOCKED.has(word)) {
-      const hint = (word === 'save' || word === 'restore')
-        ? `Name a slot: "save a", "restore b" (slots a, b, c), or use the buttons in the State panel.`
-        : `'${word}' is handled by the app, not the game.`;
+      const hint = this.blockedHint(word);
+      this.pendingText.push(`> ${cmd}   (typed by the player)\n[Not sent] ${hint}`);
       this.h.onInfo?.({ level: 'warn', text: hint });
       return;
     }
@@ -707,6 +746,7 @@ export class Agent {
       this.h.onInfo?.({ level: 'error', text: err.message });
       return;
     }
+    ({ text } = await this.unstick(text));
     this.afterTurn(cmd, text, 'player');
   }
 

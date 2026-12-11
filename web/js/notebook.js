@@ -71,6 +71,23 @@ export function applyNotebook(current, { replace, add, drop } = {}) {
   return { list, dropped, refused, unmatched, replaced: false };
 }
 
+/**
+ * Notebook lines that only repeat what STATE already prints every turn — the map, the room, the
+ * inventory. A live run filled its notebook with exactly those, which are re-sent anyway and go
+ * stale as soon as the player moves.
+ */
+export function echoesState(items, { room, inventory } = {}) {
+  const out = [];
+  for (const item of items || []) {
+    const low = String(item).toLowerCase();
+    if (low.includes('→') || low.includes('->') || /\b(map|exits?)\b/.test(low)) { out.push(item); continue; }
+    const bare = low.replace(/^(?:(?:the|a|an)\s+)?(?:map|room|here|you are)\s*[:\-]\s*/, '').trim();
+    if (room && bare.startsWith(String(room).toLowerCase())) { out.push(item); continue; }
+    if (inventory && inventory.some((i) => String(i).toLowerCase() === low)) out.push(item);
+  }
+  return out;
+}
+
 /** The numbered block the model sees, or '' when the page is still empty. */
 export function renderNotebook(items) {
   if (!items || !items.length) return '';

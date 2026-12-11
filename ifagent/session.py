@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from . import prompts
 from .backends import GameBackend, TurnResult
-from .backends.base import menu_prompt
+from .backends.base import menu_prompt, modal_screen
 from .log import RunLog
 from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
 from .saves import SaveBank
@@ -153,7 +153,8 @@ class Session:
         self._recent: list[str] = []
         self._recent_out: list[str] = []      # game output, whatever we typed
         self._warned_out: set[str] = set()     # prompts we have already complained about
-        self._unknown_streak = 0               # commands in a row this game's parser rejected
+        self._unknown_streak = 0
+        self._modal_escapes = 0                # help menus / pagers we have had to close
         self._menu: str | None = None          # the end-of-game question, once we have seen it
         self._last_progress_move = 0
         self._last_action_at = 0.0
@@ -261,6 +262,36 @@ class Session:
             self.emit(fin)
         return fin
 
+    async def _dismiss_modal(self, result: TurnResult) -> tuple[TurnResult, str | None]:
+        """Get out of a help menu or pager, which is not the game and eats every command.
+
+        HELP is offered to the model as a way to learn a dialect, and in an Inform game it opens the
+        interpreter's own menu: the command that opened it returns nothing useful and the next ones
+        vanish. Pressing the menu's own resume key costs nothing and turns a dead run into one turn
+        with a note attached.
+        """
+        modal = modal_screen(result.text)
+        if not modal:
+            return result, None
+        key, why = modal
+        if self._modal_escapes >= 3:
+            return result, (f"That is {why} again. Nothing you type will reach the game while it is "
+                            f"open, and I have stopped pressing keys at it — treat this as a dead end.")
+        try:
+            resumed = await asyncio.to_thread(self.backend.send, key)
+        except Exception:
+            return result, (f"That command opened {why}, which is not the game and swallows what you "
+                            f"type. It would not close. Avoid HELP and COMMANDS.")
+        self._modal_escapes += 1
+        self.log.write("modal", why=why, key=key, resumed=resumed.text, room=resumed.room)
+        text = TurnResult(text=f"{result.text.strip()}\n\n[{why} — closed with {key!r}]\n{resumed.text}",
+                          status=resumed.status, room=resumed.room or result.room, score=resumed.score,
+                          moves=resumed.moves, died=resumed.died, won=resumed.won,
+                          game_over=resumed.game_over)
+        return text, (f"That command opened {why}, which is not the game: it takes one key and swallows "
+                      f"any command typed at it. I pressed {key!r} and the game resumed. Do not use "
+                      f"HELP or COMMANDS again — read the game's own replies instead.")
+
     def _limit_reached(self) -> str | None:
         if self.state.won and self.cfg.stop_when_won:
             return "won"
@@ -343,6 +374,13 @@ class Session:
                     self._warnings.append(
                         f"The notebook is full ({NOTEBOOK_MAX} items), so these were not written: "
                         + "; ".join(refused) + ". Drop one you have finished with, then add.")
+        echoes = self.state.notebook_echoes_state()
+        if len(echoes) >= 2 and "notebook-echo" not in self._warned_out:
+            self._warned_out.add("notebook-echo")
+            self._warnings.append(
+                "Your notebook is restating what STATE already prints every turn — the map, the room, "
+                "the object list. Spend those lines on what STATE cannot say: who someone is, what you "
+                "tried and what it did, a place to return to and why.")
         if action.subgoal is not None:
             self.state.subgoal = action.subgoal
         if (action.notes is not None or action.subgoal is not None or action.notebook is not None
@@ -440,7 +478,8 @@ class Session:
         self.state.forget_inventory()          # a restart wipes whatever we thought we carried
         self.state.game_over = False
         self._menu = None                      # the old prompt no longer applies
-        self._unknown_streak = 0               # new game, new failures
+        self._unknown_streak = 0
+        self._modal_escapes = 0                # a new game may open its own menus
         self._recent, self._recent_out = [], []
         await self._after_turn(None, result, by=by, label="RESTART")
 
@@ -480,6 +519,9 @@ class Session:
         await self._after_turn(cmd, result, by="player")
 
     async def _after_turn(self, cmd: str | None, result: TurnResult, by: str, label: str | None = None) -> None:
+        result, modal_note = await self._dismiss_modal(result)
+        if modal_note:
+            self._warnings.append(modal_note)
         facts = await asyncio.to_thread(self.backend.facts, self.cfg.valid_actions)
         changes = self.state.apply(cmd, result, facts)
         shown = cmd or label
@@ -553,10 +595,12 @@ class Session:
         hint = (f"The game did not accept '{cmd}'." + quoted +
                 " That can be the verb, the thing named, the order they are in, or the situation —"
                 " the game's own words are the evidence, so read them. Rephrase, try another word,"
-                " or ask what it knows: HELP, COMMANDS, VERBS, INFO.")
+                " or ask what it knows: COMMANDS, VERBS, INFO. (HELP usually opens the "
+                "interpreter's own menu rather than the game's — the app closes it for you, but it "
+                "tells you nothing about this game.)")
         if self._unknown_streak >= 2:
-            hint += (f" That is {self._unknown_streak} commands refused in a row — read the game's"
-                     f" own help (HELP or COMMANDS) rather than guessing another one.")
+            hint += (f" That is {self._unknown_streak} commands refused in a row — try COMMANDS, or "
+                     f"re-read the room description, rather than guessing another phrasing.")
         self._warnings.append(hint)
         self.emit(Info(f"The game did not accept '{cmd}'.", "warn"))
 
