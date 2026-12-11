@@ -5,6 +5,7 @@
 import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
 import { Digest, endPromptOf, isEnding, turnLine } from './digest.js';
+import { NOTEBOOK_MAX, applyNotebook, asItems, renderNotebook } from './notebook.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -65,6 +66,16 @@ from the game itself.
   seen but left behind, dangers. Update them when you learn something; they are your long-term
   memory, because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
+- Keep a NOTEBOOK of up to 8 short numbered lines — a fact, a danger, a locked door, an item you
+  left somewhere, someone who wants something, your guess at the puzzle. Write to it *whenever* you
+  learn something worth keeping, not at the end: older turns drop out of what you can see, and this
+  is what you will still have. Change it three ways, all optional on any turn:
+  {"notebook": ["...", "..."]} replaces the list; {"notebookAdd": ["..."]} appends without
+  re-sending the rest; {"notebookDrop": ["2"]} or {"notebookDrop": ["well"]} removes the line
+  numbered 2, or the line containing a word. Prefer add/drop — they cannot lose the lines you did
+  not mention. A full page refuses the new line rather than overwriting an old one.
+  Your notes and notebook are yours, not the game's: RESTART and RESTORE keep them. Only the world
+  rewinds.
 ${saveRules}
 If the game ends it will ask you a question — usually "Would you like to RESTART, RESTORE a saved
 game or QUIT?". Answer it with one of the words it offers: RESTART plays again from the beginning.
@@ -74,7 +85,8 @@ save taken at that prompt is worthless because it restores to the same dead scre
 # How to answer
 Reply with ONE JSON object and nothing else:
 {"command": "<the command to type>", "why": "<one or two sentences of reasoning>",
- "notes": "<your updated notes>", "subgoal": "<current subgoal or empty>"}
+ "notes": "<your updated notes>", "subgoal": "<current subgoal or empty>",
+ "notebookAdd": ["<line to append>"], "notebookDrop": ["<number or word>"]}
 No code fences, no prose around it.`;
 }
 
@@ -151,12 +163,20 @@ export function parseAction(reply) {
       return { kind: verb, slot, why: String(obj.why ?? obj.reason ?? '').trim() };
     }
     const command = String(obj.command ?? obj.cmd ?? obj.action ?? '').trim();
-    if (!command) return { error: 'no command in reply', notes: obj.notes, subgoal: obj.subgoal };
+    const notebookEdit = {
+      notebook: asItems(obj.notebook),
+      notebookAdd: asItems(obj.notebookAdd),
+      notebookDrop: asItems(obj.notebookDrop),
+    };
+    if (!command) {
+      return { error: 'no command in reply', notes: obj.notes, subgoal: obj.subgoal, ...notebookEdit };
+    }
     return {
       command,
       why: String(obj.why ?? obj.reason ?? '').trim(),
       notes: obj.notes === undefined || obj.notes === null ? null : String(obj.notes),
       subgoal: obj.subgoal === undefined || obj.subgoal === null ? null : String(obj.subgoal),
+      ...notebookEdit,
     };
   }
 
@@ -209,6 +229,7 @@ export class Agent {
     this.mode = settings.mode || 'auto';
     this.goal = settings.goal || DEFAULT_GOAL;
     this.notes = '';
+    this.notebook = [];
     this.subgoal = '';
     this.rooms = [];
     this.score = null;
@@ -313,7 +334,7 @@ export class Agent {
   // ---------------------------------------------------------------- state
   stateView() {
     return {
-      goal: this.goal, notes: this.notes, subgoal: this.subgoal,
+      goal: this.goal, notes: this.notes, subgoal: this.subgoal, notebook: [...this.notebook],
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
       saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
@@ -352,6 +373,7 @@ export class Agent {
         + `(or RESTORE/QUIT) until you answer its question.`] : []),
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
+      ...(this.notebook.length ? [renderNotebook(this.notebook)] : []),
       `NOTES: ${this.notes || '(empty)'}`,
     ].join('\n');
   }
@@ -435,6 +457,20 @@ export class Agent {
 
     if (action.notes !== null && action.notes !== undefined) this.notes = action.notes;
     if (action.subgoal !== null && action.subgoal !== undefined) this.subgoal = action.subgoal;
+    if (action.notebook || action.notebookAdd || action.notebookDrop) {
+      const edit = applyNotebook(this.notebook, {
+        replace: action.notebook, add: action.notebookAdd, drop: action.notebookDrop,
+      });
+      this.notebook = edit.list;
+      if (edit.refused.length) {
+        this.warnings.push(`The notebook is full (${NOTEBOOK_MAX} items), so these were not ` +
+          `written: ${edit.refused.join('; ')}. Drop one you have finished with, then add.`);
+      }
+      if (edit.unmatched.length) {
+        this.warnings.push(`Nothing in the notebook matched ${edit.unmatched.join(', ')} — items ` +
+          `are numbered as shown in the NOTEBOOK block, or name a word from the line.`);
+      }
+    }
     this.h.onState?.(this.stateView());
 
     // Save and restore are app actions: they cost a turn of reasoning but no game move.

@@ -143,6 +143,13 @@ and hold three at most; a point scored earns one, and so does every five new roo
 token, a restore is free. The agent asks for them in JSON — `{"action":"save","slot":"a"}` — and you
 can type `save a` / `restore b`, or use the buttons in the State panel.
 
+**The AI keeps a notebook.** Up to eight short numbered lines in `js/notebook.js`: facts, dangers,
+locked doors, items left behind. Three edits, all optional per turn — `notebook` replaces the list,
+`notebookAdd` appends without re-sending it, `notebookDrop` removes by the number shown in the
+block or by a word from the line. A full page refuses the new line rather than overwriting an old
+one, and unmatched drops are reported back. It is the player's memory, not the game's, so RESTART
+and RESTORE leave it alone.
+
 **When the game ends, saving is refused.** A slot written at a death or victory prompt is a
 photograph of that prompt: restoring it puts you back at "Would you like to RESTART, RESTORE a
 saved game or QUIT?" and nothing you type is accepted, because the game is waiting for one of those
