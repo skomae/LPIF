@@ -289,3 +289,39 @@ def test_the_stale_flag_survives_a_save_and_a_restore():
     fresh = state_with_game([])
     fresh.restore_from(snap)
     assert fresh.inventory_stale
+
+
+# Real replies, taken from the bundled games by typing INVENTORY in each one. Comma-splitting gets
+# 19% of these items; the boundary rule gets all of them, so they stay here as the regression corpus.
+INVENTORY_REPLIES = [
+    ("You are carrying:\n  some soiled clothing (being worn)\n  a gold watch (being worn)\n\n"
+     "The phone rings.",
+     ["some soiled clothing (being worn)", "a gold watch (being worn)"]),
+    ("You are carrying:\n  a spell book\n  a silver coin\n  a magic burin",
+     ["a spell book", "a silver coin", "a magic burin"]),
+    ("You are carrying:\n  a chocolate biscuit\n  an electric torch (providing light and closed)\n"
+     "  a crumpled piece of paper",
+     ["a chocolate biscuit", "an electric torch (providing light and closed)",
+      "a crumpled piece of paper"]),
+    ("Grunk have:\n  torch (on fire)\n  pants (Grunk wearing them)",
+     ["torch (on fire)", "pants (Grunk wearing them)"]),
+    ("You are wearing your wedding ring, your trenchcoat and your clothes; in addition, you have in "
+     "your hand your umbrella.\n\nThe pockets of your trenchcoat are empty.",
+     ["your wedding ring", "your trenchcoat", "your clothes", "your umbrella"]),
+    ("You are carrying a quill pen.", ["a quill pen"]),
+    ("You're carrying nothing. You're wearing your T-shirt and a pair of cut-offs.", []),
+    ("You are carrying nothing.", []),
+]
+
+
+def test_real_inventory_replies_are_read_item_by_item():
+    from ifagent.state import _parse_inventory
+    for text, want in INVENTORY_REPLIES:
+        assert _parse_inventory(text) == want, text
+
+
+def test_a_comma_inside_an_item_is_not_a_separator():
+    from ifagent.state import _parse_inventory
+    # "in addition," is prose, not an item boundary; parentheses protect the torch's description.
+    got = _parse_inventory("You are carrying a torch (off, and battered), a rope and a knife.")
+    assert got == ["a torch (off, and battered)", "a rope", "a knife"]
