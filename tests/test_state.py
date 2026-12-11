@@ -392,3 +392,35 @@ def test_vocab_matches_what_a_person_would_call_it():
     assert not vocab.presentable("(missingOutside)")
     assert vocab.closest("lantern", ["lamp", "brass lantern"])[0] == "brass lantern"
     assert vocab.closest("pig", ["pig"]) == ("pig", 1.0)
+
+
+def test_a_ring_of_rooms_is_not_a_dead_end():
+    """In a forest maze every cell prints the same name. Dropping those edges said "no exits"."""
+    s = state_with_game([])
+    s.automap.visit("In Forest")
+    for d in ("north", "south", "west"):
+        s.automap.link("In Forest", d, "In Forest")
+    s.automap.link("In Forest", "east", "At End Of Road")
+    line = next(l.strip() for l in s.render().splitlines() if l.strip().startswith("In Forest"))
+    assert "east→At End Of Road" in line
+    assert "↻ north, south, west" in line, line
+    assert "a maze or a ring" in s.render()
+
+
+def test_the_map_and_its_rings_survive_a_save():
+    s = state_with_game([])
+    s.automap.link("In Forest", "north", "In Forest")
+    s.automap.link("In Forest", "east", "At End Of Road")
+    fresh = state_with_game([])
+    fresh.automap = __import__("ifagent.state", fromlist=["AutoMap"]).AutoMap()
+    fresh.restore_from(s.snapshot())
+    assert fresh.automap.loops["In Forest"] == {"north"}
+    assert fresh.automap.rooms["In Forest"]["east"] == "At End Of Road"
+
+
+def test_a_room_that_loops_in_every_direction_says_so_in_short():
+    s = state_with_game([])
+    for d in ("north", "south", "east", "west", "up", "down"):
+        s.automap.link("In Forest", d, "In Forest")
+    line = next(l for l in s.render().splitlines() if "In Forest" in l)
+    assert "↻ most directions (6)" in line, line

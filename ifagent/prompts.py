@@ -18,6 +18,13 @@ restores, inventory, the rooms you have mapped (exits you have actually walked),
 notebook, your subgoal, and your save options. Facts in STATE come from the game itself where
 possible.
 
+# When the map loops on itself
+A room whose line ends in "↻ most directions (8)" — or in several ↻ directions — is a maze of
+like-named cells, or a ring that closes on itself: walking round it is not progress, and the room
+name cannot tell its cells apart. Do not spend turns cataloguing it. Notice what the prose differs
+on (an object, a smell, a sound, which way the passage leans), try a move that is not a compass
+direction, or leave the area and come back by another route.
+
 # Your inventory
 The INVENTORY line is your memory of what you carry, not the game's answer, unless it says
 "(from the game)". Games take things away, break them, or hand you something without a word. When
