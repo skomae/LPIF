@@ -41,7 +41,7 @@ export function systemPrompt({ game, goal, savesMode = 'earned' }) {
   {"action": "restore", "slot": "a"} to go back. Neither costs anything.`
       : `- Saves are earned, not free. You hold save tokens — one at birth, three at most. Scoring a point
   earns one, and so does every five rooms you map. A save spends one; a restore costs nothing.
-- To save: {"action": "save", "slot": "a"} and nothing else. Slots are a, b and c. To go back:
+- To save: {"action": "save", "slot": "a", "name": "before the well"} and nothing else. Slots are a, b and c. To go back:
   {"action": "restore", "slot": "a"}. Use them when the game turns dangerous: a slot remembers the
   room, score and move it was taken at, and everything after it is undone.`;
   return `You are playing a classic interactive fiction (text adventure) game called "${game}". You type
@@ -71,6 +71,8 @@ from the game itself.
   away, break them, or hand you something without a word. When what you carry actually matters — a
   door to unlock, a light to burn, something to give — type INVENTORY and let the game answer. That
   costs one move and settles it, which beats walking back for an item you may no longer have.
+- Name your saves. The name is how you will choose between slots later; a slot with no name is a
+  letter, a named slot is a decision ("before the well", "with the lamp lit", "after the bridge").
 - Keep a NOTEBOOK of up to 8 short numbered lines — a fact, a danger, a locked door, an item you
   left somewhere, someone who wants something, your guess at the puzzle. Write to it *whenever* you
   learn something worth keeping, not at the end: older turns drop out of what you can see, and this
@@ -165,7 +167,8 @@ export function parseAction(reply) {
     const verb = String(obj.action ?? obj.do ?? '').toLowerCase().trim();
     if (verb === 'save' || verb === 'restore') {
       const slot = String(obj.slot ?? 'a').toLowerCase().replace(/[^abc]/g, '').slice(0, 1) || 'a';
-      return { kind: verb, slot, why: String(obj.why ?? obj.reason ?? '').trim() };
+      const name = String(obj.name ?? obj.label ?? '').trim().replace(/^["'`]|["'`]$/g, '');
+      return { kind: verb, slot, name: name.slice(0, 60), why: String(obj.why ?? obj.reason ?? '').trim() };
     }
     const command = String(obj.command ?? obj.cmd ?? obj.action ?? '').trim();
     const notebookEdit = {
@@ -367,7 +370,7 @@ export class Agent {
       ? `${hidden ? `(${hidden} earlier rooms not listed) ` : ''}${shown.join(', ')}`
       : '(nothing mapped yet)';
     const slots = this.game.slotList()
-      .map((s) => `${s.slot.toUpperCase()}: ${s.filled
+      .map((s) => `${s.slot.toUpperCase()}${s.filled && s.meta?.name ? ` "${s.meta.name}"` : ''}: ${s.filled
         ? `${s.meta?.room || 'unknown room'}${s.meta?.moves ? ` (move ${s.meta.moves})` : ''}`
         : 'empty'}`)
       .join(', ');
@@ -494,7 +497,7 @@ export class Agent {
     // Save and restore are app actions: they cost a turn of reasoning but no game move.
     if (action.kind === 'save' || action.kind === 'restore') {
       this.h.onAction?.({ command: `${action.kind.toUpperCase()} ${action.slot.toUpperCase()}`, why: action.why, turn: this.turns });
-      if (action.kind === 'save') await this.saveSlot(action.slot);
+      if (action.kind === 'save') await this.saveSlot(action.slot, action.name);
       else await this.restoreSlot(action.slot);
       return;
     }
@@ -634,11 +637,12 @@ export class Agent {
 
     // "save a" / "restore a" are the player's equivalents of the agent's actions, and obey
     // the same token rule; the bare verb is ambiguous and used to slip straight past.
-    const slotCmd = cmd.match(/^(save|restore)\s+([abc])\b/i);
+    const slotCmd = cmd.match(/^(save|restore)\s+([abc])\b\s*(.*)$/i);
     if (slotCmd) {
       this.playerMoves++;
       this.h.onEcho?.(cmd, 'player');
-      if (slotCmd[1].toLowerCase() === 'save') await this.saveSlot(slotCmd[2].toLowerCase());
+      const name = String(slotCmd[3] || '').trim().replace(/^["'`\u2018\u201c]|["'`\u2019\u201d]$/g, '').trim();
+      if (slotCmd[1].toLowerCase() === 'save') await this.saveSlot(slotCmd[2].toLowerCase(), name);
       else await this.restoreSlot(slotCmd[2].toLowerCase());
       return;
     }
@@ -751,8 +755,9 @@ export class Agent {
   }
 
   /** Save into one of the three slots; costs a token when saves are earned. */
-  async saveSlot(slot) {
+  async saveSlot(slot, name = '') {
     const label = slot.toUpperCase();
+    const named = String(name || '').trim().slice(0, 60);
     // A save taken at the end-of-game prompt is a photograph of the death screen: restoring it
     // lands you back at the menu with no way out. Refuse it before it costs a token.
     if (this.gameEnded) {
@@ -771,7 +776,8 @@ export class Agent {
       this.h.onInfo?.({ level: 'warn', text: `No save tokens — slot ${label} not written.` });
       return;
     }
-    await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score, gameOver: this.gameEnded });
+    await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score,
+      gameOver: this.gameEnded, name: named });
     // Charge only for a slot that actually contains an image: an interpreter that refused the
     // save (a prompt, a broken game) used to cost a token and leave the slot empty.
     const written = this.game.slotList().find((s) => s.slot === slot)?.filled;
@@ -786,10 +792,11 @@ export class Agent {
     const left = this.savesMode === 'earned' ? ` ${this.saves.tokens} token${this.saves.tokens === 1 ? '' : 's'} left.` : '';
     this.h.onInfo?.({
       level: 'good',
-      text: `Saved to ${label}${meta?.room ? ` — ${meta.room}` : ''}.${left}`,
+      text: `Saved to ${label}${named ? ` "${named}"` : ''}${meta?.room ? ` — ${meta.room}` : ''}.${left}`,
     });
-    this.pendingText.push(`[You saved to slot ${label}${meta?.room ? ` in ${meta.room}` : ''}.${left}]`);
-    this.turnLines.push(`SAVE ${label}${meta?.room ? ` — ${meta.room}` : ''}`);
+    this.pendingText.push(`[You saved to slot ${label}${named ? ` ("${named}")` : ''}` +
+      `${meta?.room ? ` in ${meta.room}` : ''}.${left}]`);
+    this.turnLines.push(`SAVE ${label}${named ? ` "${named}"` : ''}${meta?.room ? ` — ${meta.room}` : ''}`);
     this.h.onState?.(this.stateView());
   }
 

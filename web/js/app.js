@@ -521,8 +521,9 @@ function renderSlots(s) {
   for (const entry of s.slots || []) {
     const label = entry.slot.toUpperCase();
     const meta = entry.meta || {};
+    const named = entry.filled && meta.name ? ` <span class="slot-name">"${escapeHtml(meta.name)}"</span>` : '';
     const where = entry.filled
-      ? `${escapeHtml(meta.room || 'unknown room')}${meta.moves ? ` · move ${meta.moves}` : ''}`
+      ? `${named}${escapeHtml(meta.room || 'unknown room')}${meta.moves ? ` · move ${meta.moves}` : ''}`
       : 'empty';
 
     const row = document.createElement('div');
@@ -537,7 +538,10 @@ function renderSlots(s) {
       ? 'The game has ended — type restart first'
       : (mode === 'off' ? 'Saving is off for this game' : '');
     saveBtn.addEventListener('click', () => {
-      if (agent) agent.saveSlot(entry.slot).catch((e) => toast(e.message, 'err'));
+      // Ask what the save is for: the name is the whole point of having three slots.
+      const name = window.prompt(`Name slot ${label} (optional) — e.g. "before the well"`, meta.name || '');
+      if (name === null) return;
+      if (agent) agent.saveSlot(entry.slot, name.trim()).catch((e) => toast(e.message, 'err'));
     });
     const restoreBtn = document.createElement('button');
     restoreBtn.className = 'mini';

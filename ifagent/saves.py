@@ -23,6 +23,7 @@ class Slot:
     room: str | None
     score: int | None
     moves: int
+    label: str = ""            # what the player called it, e.g. "before the well"
 
 
 @dataclass
@@ -74,15 +75,17 @@ class SaveBank:
             return False, f"All {self.max_slots} slots are used ({', '.join(self.slots)}); overwrite one of them."
         return True, ""
 
-    def save(self, slot: str, snapshot: Any, room: str | None, score: int | None, moves: int) -> str:
+    def save(self, slot: str, snapshot: Any, room: str | None, score: int | None, moves: int,
+             label: str = "") -> str:
         ok, why = self.can_save(slot)
         if not ok:
             raise PermissionError(why)
         if self.mode == "earned":
             self.tokens -= 1
-        self.slots[slot] = Slot(slot, snapshot, room, score, moves)
+        self.slots[slot] = Slot(slot, snapshot, room, score, moves, label.strip())
         self.saves_made += 1
-        return f"Saved to slot {slot!r}." + (f" Save tokens left: {self.tokens}." if self.mode == "earned" else "")
+        named = f' "{label.strip()}"' if label.strip() else ""
+        return f"Saved to slot {slot!r}{named}." + (f" Save tokens left: {self.tokens}." if self.mode == "earned" else "")
 
     def get(self, slot: str) -> Slot:
         """Look a slot up. Counting the restore is the session's job: it alone knows
@@ -97,8 +100,10 @@ class SaveBank:
     def describe(self) -> str:
         if self.mode == "off":
             return "SAVES: off (play carefully; there is no going back)."
-        slots = "; ".join(f"{s.name}: {s.room or '?'}, score {s.score if s.score is not None else '?'}, move {s.moves}"
-                          for s in self.slots.values()) or "none"
+        slots = "; ".join(
+            f"{s.name}" + (f' "{s.label}"' if s.label else "") +
+            f": {s.room or '?'}, score {s.score if s.score is not None else '?'}, move {s.moves}"
+            for s in self.slots.values()) or "none"
         if self.mode == "unlimited":
             return f"SAVES: unlimited. Slots: {slots}"
         return (f"SAVES: {self.tokens} save token(s) (max {self.max_tokens}); saving costs 1, restoring is free. "

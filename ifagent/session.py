@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,6 +23,23 @@ from .saves import SaveBank
 from .state import NOTEBOOK_MAX, GameState, looks_invalid
 
 MODES = ("auto", "step", "manual", "pause")
+_SAVE_CMD = re.compile(r"^(save|restore)\s+([abc])\b\s*(.*)$", re.I | re.S)
+
+
+def parse_slot_command(cmd: str) -> tuple[str, str, str] | None:
+    """`save a "before the well"` / `save a before the well` / `restore b` -> (verb, slot, label).
+
+    The label is optional and is only ever for the human (and the model) reading the slot list; it
+    is stripped of quotes because people type them and models like to emit them.
+    """
+    m = _SAVE_CMD.match(cmd.strip())
+    if not m:
+        return None
+    verb, slot, label = m.group(1).lower(), m.group(2).lower(), m.group(3).strip()
+    label = label.strip("\"'`\u2018\u2019\u201c\u201d").strip()
+    return verb, slot, label[:60]
+
+
 BLOCKED = {"save", "restore", "undo", "oops", "quit", "q", "script", "unscript", "transcript", "noscript"}
 
 
@@ -365,7 +383,7 @@ class Session:
 
     async def _execute(self, action: Action) -> None:
         if action.kind == "save":
-            await self._save(action.slot)
+            await self._save(action.slot, action.label or "")
             return
         if action.kind == "restore":
             await self._restore(action.slot)
@@ -373,13 +391,15 @@ class Session:
         cmd = action.command.strip()
         parts = cmd.split()
         word = parts[0].lower() if parts else ""
-        # "save a" / "restore a" typed as commands mean *our* slots, exactly as in the browser app.
-        # The bare verbs stay blocked so the game's own SAVE cannot be used to dodge the token rule.
-        if word in ("save", "restore") and len(parts) == 2:
-            if word == "save":
-                await self._save(parts[1].lower())
+        # "save a 'before the well'" / "restore a" typed as commands mean *our* slots, exactly as in
+        # the browser app. The bare verbs stay blocked so the game's own SAVE cannot dodge the tokens.
+        slot_cmd = parse_slot_command(cmd)
+        if slot_cmd:
+            verb, slot, label = slot_cmd
+            if verb == "save":
+                await self._save(slot, label)
             else:
-                await self._restore(parts[1].lower())
+                await self._restore(slot)
             return
         if word in BLOCKED and not (word == "undo" and self.saves.mode == "unlimited"):
             have = ", ".join(self.saves.slots) or "none yet"
@@ -445,6 +465,14 @@ class Session:
         self.player_moves += 1
         if cmd.lower() == "restart":
             await self._restart_game("player")
+            return
+        slot_cmd = parse_slot_command(cmd)
+        if slot_cmd:
+            verb, slot, label = slot_cmd
+            if verb == "save":
+                await self._save(slot, label)
+            else:
+                await self._restore(slot)
             return
         result = await asyncio.to_thread(self.backend.send, cmd)
         await self._after_turn(cmd, result, by="player")
@@ -544,7 +572,7 @@ class Session:
                                   "Review your notes and map, and try unexplored exits or unsolved puzzles.")
 
     # ------------------------------------------------------------------ saves
-    async def _save(self, slot: str) -> None:
+    async def _save(self, slot: str, label: str = "") -> None:
         # A save taken at the end-of-game prompt is a photograph of the death screen: restoring it
         # lands you back at the menu with no way out. This one is worth refusing loudly.
         if self.state.game_over:
@@ -559,9 +587,10 @@ class Session:
             self.emit(Info(f"Save refused: {why}", "warn"))
             return
         snap = await asyncio.to_thread(self.backend.save_state)
-        msg = self.saves.save(slot, (snap, self.state.snapshot()), self.state.room, self.state.score, self.state.moves)
+        msg = self.saves.save(slot, (snap, self.state.snapshot()), self.state.room, self.state.score,
+                              self.state.moves, label)
         self._pending_text.append(f"[ifagent] {msg}")
-        self.log.write("save", slot=slot)
+        self.log.write("save", slot=slot, name=label)
         self.emit(Info(msg, "good"))
 
     async def _restore(self, slot: str) -> None:

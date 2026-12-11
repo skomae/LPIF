@@ -118,8 +118,13 @@ class BrowserIO {
       // is authoritative when there is one; V5+ has none, so the agent's tracked state fills in.
       const st = this.status || {};
       const ctx = this.s._saveContext || {};
+      // Everything the caller passed in is kept: this was written field by field, so `name` and
+      // `gameOver` — the two the UI and the restore warning actually read — were silently dropped.
       localStorage.setItem(`${saveKey(this.s.gameId, slot)}.meta`, JSON.stringify({
+        ...ctx,
         at: Date.now(),
+        name: String(ctx.name || '').slice(0, 60) || undefined,
+        gameOver: !!ctx.gameOver,
         room: st.location || ctx.room || null,
         moves: Number.isFinite(st.turns) ? st.turns : (Number.isFinite(ctx.moves) ? ctx.moves : null),
         score: Number.isFinite(st.score) ? st.score : (Number.isFinite(ctx.score) ? ctx.score : null),

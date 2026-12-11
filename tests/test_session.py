@@ -244,3 +244,12 @@ async def test_a_restore_and_a_restart_leave_the_notebook_alone(testgame, tmp_pa
     await session.run()
     assert "brass key in the shed" in session.state.notebook, "a restore must not unlearn the notes"
     assert session.state.restores == 1
+
+
+async def test_the_player_can_name_a_save_and_the_agent_sees_the_name(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["look"], tmp_path, max_moves=1, save_mode="unlimited")
+    await session.run()
+    await session._run_player_command('save a "before the well"')
+    assert session.saves.slots["a"].label == "before the well"
+    assert '"before the well"' in session.saves.describe(), "the slot list the agent reads carries it"
+    assert '"before the well"' in "".join(session._pending_text), "and so does the save message"
