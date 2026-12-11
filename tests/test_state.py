@@ -1,7 +1,7 @@
 """What a save slot has to carry, and who is allowed to count a restore."""
 
 from ifagent.saves import SaveBank
-from ifagent.state import GameState
+from ifagent.state import NOTEBOOK_ITEM, NOTEBOOK_MAX, NOTES_LIMIT, GameState
 
 
 def state_with_game(inventory: list[str], score: int = 10, moves: int = 7) -> GameState:
@@ -69,7 +69,7 @@ def test_long_notes_are_cut_so_they_cannot_crowd_out_the_game():
     s = state_with_game(["lantern"])
     s.notes = "clue: " * 800          # 4800 characters of the model's own prose
     rendered = s.render()
-    assert len(rendered) < 2600, "the state block must stay bounded"
+    assert len(rendered) < NOTES_LIMIT + 900, "the state block must stay bounded"
     assert "rewrite them shorter" in rendered, "the model has to be told, or it will just re-append"
 
 
@@ -104,3 +104,46 @@ def test_the_ending_question_is_quoted_not_guessed():
              "Would you like to RESTART, RESTORE a saved game or QUIT?")
     assert menu_prompt(death) == "Would you like to RESTART, RESTORE a saved game or QUIT?"
     assert menu_prompt("You can't go that way.") is None
+
+
+def a_notebook(*items):
+    s = state_with_game(["lantern"])
+    s.set_notebook(list(items))
+    return s
+
+
+def test_the_notebook_is_a_short_numbered_list_not_a_log():
+    s = a_notebook("brass key is in the shed", "the well kills you")
+    rendered = s.render()
+    assert "NOTEBOOK (2/8" in rendered
+    assert " 1. brass key is in the shed" in rendered
+    assert " 2. the well kills you" in rendered
+
+
+def test_the_notebook_cannot_grow_past_its_page():
+    s = state_with_game([])
+    kept, dropped = s.set_notebook([f"item {i}" for i in range(1, 12)])
+    assert len(kept) == NOTEBOOK_MAX
+    assert len(dropped) == 11 - NOTEBOOK_MAX, "the model must be told what it lost, or it repeats it"
+
+
+def test_a_notebook_item_is_one_line_and_never_a_paragraph():
+    s = state_with_game([])
+    kept, _ = s.set_notebook(["  the   key\nis in the   shed  ", "x" * 400])
+    assert kept[0] == "the key is in the shed", "newlines and runs of spaces collapse to one line"
+    assert len(kept[1]) == NOTEBOOK_ITEM
+    assert kept[1].endswith("…")
+
+
+def test_the_same_reminder_twice_is_kept_once():
+    s = state_with_game([])
+    kept, _ = s.set_notebook(["take the key", "take the key ", "  take  the key"])
+    assert kept == ["take the key"]
+
+
+def test_the_notebook_survives_a_save_and_a_restore():
+    s = a_notebook("brass key is in the shed")
+    snap = s.snapshot()
+    s.set_notebook([])
+    s.restore_from(snap)
+    assert s.notebook == ["brass key is in the shed"]

@@ -240,3 +240,34 @@ async def test_claude_refusal_is_reported():
     p.start("SYS")
     [f] = [e for e in await collect(p) if isinstance(e, Failed)]
     assert "declined" in f.reason and not f.fatal
+
+
+def test_a_notebook_survives_all_three_protocols():
+    from ifagent.providers.protocol import action_from_tool
+
+    tool = action_from_tool("game_command", {"command": "n", "intent": "go",
+                                             "notebook": ["key is in the shed", "well kills you"]})
+    assert tool.notebook == ["key is in the shed", "well kills you"]
+
+    js, _ = action_from_json(json.dumps({"thought": "hm", "action": "command", "command": "n",
+                                         "intent": "go", "notebook": ["a", "b"]}))
+    assert js.notebook == ["a", "b"]
+
+    txt, _ = action_from_text("THOUGHT: hm\nNOTEBOOK: key is in the shed | well kills you\n"
+                              "INTENT: go\nCOMMAND: n")
+    assert txt.notebook == ["key is in the shed", "well kills you"]
+
+
+def test_a_notebook_sent_as_a_string_still_parses():
+    from ifagent.providers.protocol import action_from_tool
+
+    a = action_from_tool("game_command", {"command": "n", "intent": "go",
+                                          "notebook": "one | two\nthree"})
+    assert a.notebook == ["one", "two", "three"]
+
+
+def test_no_notebook_means_leave_it_alone():
+    from ifagent.providers.protocol import action_from_tool
+
+    a = action_from_tool("game_command", {"command": "n", "intent": "go"})
+    assert a.notebook is None, "None must mean 'unchanged', not 'wipe it'"
