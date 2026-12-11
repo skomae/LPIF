@@ -472,6 +472,15 @@ function renderMode(mode) {
 function renderState(s) {
   $('goalInput').value = s.goal || '';
   $('subgoal').textContent = s.subgoal || '—';
+  const nb = $('notebook');
+  nb.replaceChildren(...(s.notebook || []).map((item) => {
+    const li = document.createElement('li');
+    li.textContent = item;
+    return li;
+  }));
+  $('notebookCount').textContent = (s.notebook || []).length
+    ? `${s.notebook.length}/8`
+    : '';
   $('notes').textContent = s.notes || 'nothing yet';
   $('rooms').innerHTML = s.rooms.map((r) => `<span class="room-pill">${escapeHtml(r)}</span>`).join('');
   $('roomCount').textContent = s.rooms.length ? `· ${s.rooms.length}` : '';

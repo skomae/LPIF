@@ -180,6 +180,10 @@ kbd {
 }
 #goalInput:focus { border-color: #3a4a6b; }
 .state-value { font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.notebook { margin: 0; padding-left: 18px; max-height: 170px; overflow-y: auto; font-size: 12.5px;
+  color: #cdd4e1; line-height: 1.45; }
+.notebook li { margin: 2px 0; word-break: break-word; }
+.notebook:empty::before { content: 'nothing yet'; color: #6d7686; font-size: 12.5px; }
 .state-value.notes { color: #b9c1d1; font-size: 12.5px; max-height: 220px; overflow-y: auto; }
 .dim { color: var(--fg-dim); }
 .small { font-size: 12.5px; }
