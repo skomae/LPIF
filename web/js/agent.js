@@ -4,7 +4,7 @@
 
 import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
-import { Digest, turnLine } from './digest.js';
+import { Digest, endPromptOf, isEnding, turnLine } from './digest.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -66,6 +66,10 @@ from the game itself.
   memory, because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
 ${saveRules}
+If the game ends it will ask you a question — usually "Would you like to RESTART, RESTORE a saved
+game or QUIT?". Answer it with one of the words it offers: RESTART plays again from the beginning.
+Guessing at that prompt ("no", "1", "options") only gets you the same rejection every time, and a
+save taken at that prompt is worthless because it restores to the same dead screen.
 
 # How to answer
 Reply with ONE JSON object and nothing else:
@@ -226,6 +230,10 @@ export class Agent {
     this.historyKeep = Number(settings.historyKeep) > 3 ? Number(settings.historyKeep) : 12;
     this.digest = new Digest();
     this.turnLines = [];        // one line per agent turn, whether or not it is still in the window
+    // The game can end. Saving at that point stores the death screen, and restoring it strands
+    // the agent on a prompt that only accepts RESTART — the terminal app lost a session to this.
+    this.gameEnded = false;
+    this.endPrompt = null;
 
     this.history = [];
     this.pendingText = [];
@@ -309,7 +317,17 @@ export class Agent {
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
       saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
+      gameEnded: this.gameEnded,
     };
+  }
+
+  /** One line telling the model, every turn, which prompt it is failing to answer. */
+  endWarnings() {
+    if (!this.gameEnded) return [];
+    const ask = this.endPrompt ? ` It is asking: "${this.endPrompt}"` : '';
+    return [`The game has ended.${ask} Answer that prompt — RESTART plays again, RESTORE goes back ` +
+            `to a save. Nothing else will be accepted until you do, and a save taken here would ` +
+            `only remember the death screen.`];
   }
 
   stateText() {
@@ -330,6 +348,8 @@ export class Agent {
       `ROOM: ${this.room || 'unknown'}`,
       `SCORE: ${this.score ?? '?'}${this.maxScore ? ` / ${this.maxScore}` : ''}   MOVES: ${this.moves}`,
       `SAVES (${this.savesMode}): ${budget} · ${slots}`,
+      ...(this.gameEnded ? [`GAME OVER: yes — this game has ended. It only accepts RESTART `
+        + `(or RESTORE/QUIT) until you answer its question.`] : []),
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
       `NOTES: ${this.notes || '(empty)'}`,
@@ -384,7 +404,7 @@ export class Agent {
       gameText: this.pendingText.join('\n\n'),
       stateText: this.stateText(),
       playerMessages: this.playerMessages,
-      warnings: this.warnings,
+      warnings: [...this.warnings, ...this.endWarnings()],
       earlier: this.digest.text(),
     });
     this.pendingText = [];
@@ -594,6 +614,18 @@ export class Agent {
     const before = this.rooms.length;
     this.applyStatus(text);
 
+    // Sticky until RESTART: a later turn that does not re-detect the ending must not convince us
+    // the game is playable again.
+    const restarting = by === 'player' && /^restart( game)?$/i.test(cmd.trim());
+    if (restarting) {
+      this.gameEnded = false;
+      this.endPrompt = null;
+    } else if (isEnding(text)) {
+      this.gameEnded = true;
+      this.endPrompt = endPromptOf(text) || this.endPrompt;
+      this.h.onInfo?.({ level: 'error', text: 'The game has ended (a death or a victory).' });
+    }
+
     const prefix = by === 'player' ? `> ${cmd}   (typed by the player)\n` : `> ${cmd}\n`;
     this.pendingText.push(prefix + text);
     this.h.onState?.(this.stateView());
@@ -657,6 +689,14 @@ export class Agent {
   /** Save into one of the three slots; costs a token when saves are earned. */
   async saveSlot(slot) {
     const label = slot.toUpperCase();
+    // A save taken at the end-of-game prompt is a photograph of the death screen: restoring it
+    // lands you back at the menu with no way out. Refuse it before it costs a token.
+    if (this.gameEnded) {
+      const why = 'the game has ended — a save now would only remember the death screen. Type RESTART to play again.';
+      this.pendingText.push(`[Could not save: ${why}]`);
+      this.h.onInfo?.({ level: 'warn', text: `Save refused: ${why}` });
+      return;
+    }
     if (this.savesMode === 'off') {
       this.pendingText.push('Saving is turned off for this game. Play it out.');
       this.h.onInfo?.({ level: 'warn', text: 'Saving is off for this game.' });
@@ -667,7 +707,15 @@ export class Agent {
       this.h.onInfo?.({ level: 'warn', text: `No save tokens — slot ${label} not written.` });
       return;
     }
-    await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score });
+    await this.game.saveToSlot(slot, { room: this.room, moves: this.moves, score: this.score, gameOver: this.gameEnded });
+    // Charge only for a slot that actually contains an image: an interpreter that refused the
+    // save (a prompt, a broken game) used to cost a token and leave the slot empty.
+    const written = this.game.slotList().find((s) => s.slot === slot)?.filled;
+    if (!written) {
+      this.pendingText.push(`[The game did not write slot ${label} — nothing was saved, and no token was spent.]`);
+      this.h.onInfo?.({ level: 'warn', text: `Slot ${label} was not written (the game refused the save).` });
+      return;
+    }
     if (this.savesMode === 'earned') this.saves.tokens -= 1;
     this.saves.made += 1;
     const meta = this.game.slotInfo(slot);
@@ -700,6 +748,15 @@ export class Agent {
     if (meta.room) this.setRoom(meta.room);
     if (Number.isFinite(meta.score)) this.score = meta.score;
     if (Number.isFinite(meta.moves)) this.moves = meta.moves;
+    // Slots written before this build could be a death screen; say so rather than letting the
+    // agent discover it by watching every command get rejected.
+    this.gameEnded = !!meta.gameOver;
+    if (this.gameEnded) {
+      const why = `Slot ${label} was saved after the game had ended, so you are back at the ` +
+        `end-of-game prompt and cannot play from here. Type RESTART to start again.`;
+      this.warnings.push(why);
+      this.pendingText.push(`[${why}]`);
+    }
     this.warnings.push(`You restored slot ${label}. Everything after that save did not happen; ` +
       `your notes and map may describe things you have not done yet.`);
     this.h.onInfo?.({
