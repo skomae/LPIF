@@ -88,3 +88,29 @@ async def test_a_wide_terminal_keeps_three_columns_side_by_side(testgame, tmp_pa
         assert game.y == think.y == state.y
         assert state.right <= 140
         assert game.width > think.width > state.width
+
+
+def test_the_palette_is_asked_for_in_24_bit_colour():
+    """The colours are literal hex; palette indices are what turned black into the terminal's grey.
+
+    Inside zellij there is no COLORTERM, so Rich settled on 256-colour indices and the background
+    arrived as "index 16" — grey on the user's terminal instead of the black the app asked for.
+    """
+    import os
+    import subprocess
+    import sys
+
+    code = ("import os; import ifagent.tui; from textual import constants; "
+            "print(os.environ.get('TEXTUAL_COLOR_SYSTEM'), constants.COLOR_SYSTEM)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "TERM": "xterm-256color", "COLORTERM": ""})
+    assert out.stdout.split() == ["truecolor", "truecolor"], out.stderr[-400:]
+
+
+def test_the_reading_surface_is_black_not_a_near_black():
+    from ifagent.tui import IFAgentApp
+
+    css = IFAgentApp.CSS
+    assert "Screen { background: #000000;" in css
+    assert "#game { border: none; padding: 0 1; background: #000000;" in css
+    assert "#14110e" not in css, "a warm near-black reads as the terminal's grey"

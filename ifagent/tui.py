@@ -2,6 +2,18 @@
 
 from __future__ import annotations
 
+import os
+
+# Rich and Textual pick 8-colour, 256-colour or 24-bit from the environment, and inside a multiplexer
+# that does not forward COLORTERM (zellij does not) they settle on palette indices. A warm near-black
+# then arrives as "index 16", which is whatever that terminal draws for black — grey on most themes,
+# and the whole app reads grey instead of the black it asks for. The palette below is literal hex, so
+# ask for 24-bit and let it arrive as written. An explicit TEXTUAL_COLOR_SYSTEM, NO_COLOR or a dumb
+# terminal is respected.
+if not (os.environ.get("TEXTUAL_COLOR_SYSTEM") or os.environ.get("NO_COLOR")
+        or os.environ.get("TERM", "") in {"", "dumb"}):
+    os.environ["TEXTUAL_COLOR_SYSTEM"] = "truecolor"
+
 from rich.console import Group
 from rich.markup import escape
 from rich.text import Text
@@ -38,24 +50,26 @@ ROOM = "#e6c079"
 
 
 class IFAgentApp(App):
-    # A warm, dark palette with one amber accent, written as literals: the theme variables
-    # ($boost/$panel/$text-muted) resolved to a grey-violet that left the game text and the dim
-    # thinking text fighting each other, and the status bar reading as purple.
+    # A black field with a warm, dark chrome and one amber accent, written as literals: the theme
+    # variables ($boost/$panel/$text-muted) resolved to a grey-violet that left the game text and the
+    # dim thinking text fighting each other, and the status bar reading as purple. The backgrounds are
+    # true black rather than a warm near-black — the near-black was close enough to the terminal's own
+    # grey to be read as grey, which is the one thing a late-night reading surface must not be.
     CSS = """
-    Screen { background: #14110e; color: #e9e0cf; }
-    Header { background: #201b16; color: #d9a05b; }
-    Footer { background: #201b16; color: #8f8474; }
-    Footer > .footer--key { background: #2a231c; color: #d9a05b; }
+    Screen { background: #000000; color: #e9e0cf; }
+    Header { background: #0f0d0b; color: #d9a05b; }
+    Footer { background: #0f0d0b; color: #8f8474; }
+    Footer > .footer--key { background: #17130f; color: #d9a05b; }
     Footer > .footer--description { color: #8f8474; }
 
     /* Scrollbars are styled on the scrolling widget, not on Screen — left on the theme they
        stayed terminal-blue and read as a bright seam between the panes. */
     #game, #thinking, #state, VerticalScroll, #panes {
-        scrollbar-background: #1a1612;
+        scrollbar-background: #000000;
         scrollbar-color: #4a3f33;
         scrollbar-color-hover: #d9a05b;
         scrollbar-color-active: #d9a05b;
-        background: #14110e;
+        background: #000000;
     }
 
     #panes { height: 1fr; }
@@ -63,15 +77,15 @@ class IFAgentApp(App):
     #think-col { width: 1.2fr; min-width: 0; }
     #state-col { width: 1fr; min-width: 0; }
 
-    .pane-title { height: 1; background: #201b16; color: #d9a05b; padding: 0 1; text-style: bold; }
-    #game { border: none; padding: 0 1; background: #14110e; color: #e9e0cf; }
+    .pane-title { height: 1; background: #0f0d0b; color: #d9a05b; padding: 0 1; text-style: bold; }
+    #game { border: none; padding: 0 1; background: #000000; color: #e9e0cf; }
     #thinking { padding: 0 1; color: #a89a86; height: 1fr; }
     #live { padding: 0 1; color: #c3b5a0; height: auto; max-height: 10; }
     #state { padding: 0 1; color: #ded4c2; }
 
-    #status { height: 1; background: #201b16; color: #cfc2ac; padding: 0 1; }
+    #status { height: 1; background: #0f0d0b; color: #cfc2ac; padding: 0 1; }
     #status.pending { background: #3a2c1a; color: #f4dca6; text-style: bold; }
-    #input { dock: bottom; background: #1a1612; color: #e9e0cf; border: none; }
+    #input { dock: bottom; background: #000000; color: #e9e0cf; border: none; }
     #input:focus { border: none; }
 
     /* A phone terminal cannot hold three columns: they used to overflow their gutters, because
@@ -80,7 +94,7 @@ class IFAgentApp(App):
     Screen.narrow #game-col { width: 100%; height: 1fr; }
     Screen.narrow #think-col { width: 100%; height: 5; }
     Screen.narrow #state-col { width: 100%; height: 1fr; }
-    Screen.narrow .pane-title { background: #2a231c; }
+    Screen.narrow .pane-title { background: #17130f; }
     """
     BINDINGS = [
         Binding("f1", "help", "Help"),
