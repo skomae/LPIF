@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from . import prompts
 from .backends import GameBackend, TurnResult
+from .backends.base import menu_prompt
 from .log import RunLog
 from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
 from .saves import SaveBank
@@ -131,6 +132,9 @@ class Session:
         self.player_moves = 0
         self._consecutive_failures = 0
         self._recent: list[str] = []
+        self._recent_out: list[str] = []      # game output, whatever we typed
+        self._warned_out: set[str] = set()     # prompts we have already complained about
+        self._menu: str | None = None          # the end-of-game question, once we have seen it
         self._last_progress_move = 0
         self._last_action_at = 0.0
         self._t0 = time.monotonic()
@@ -392,6 +396,7 @@ class Session:
             result = await asyncio.to_thread(self.backend.start)
             # A restart wipes the world, so whatever we thought we were carrying is gone.
             self.state.forget_inventory()
+            self.state.game_over = False          # the only thing that clears a finished game
             await self._after_turn(None, result, by="player", label="RESTART")
             return
         result = await asyncio.to_thread(self.backend.send, cmd)
@@ -421,9 +426,18 @@ class Session:
             self.emit(Info(f"Score {'+' if changes['score_delta'] > 0 else ''}{changes['score_delta']} → {self.state.score}", "good"))
         if changes["won"]:
             self.emit(Info("The game is won!", "good"))
-        elif changes["game_over"]:
+        elif self.state.game_over:
             self.emit(Info("The game has ended (probably a death).", "error"))
-            self._warnings.append("The game has ended. Restore a save or type RESTART.")
+            ask = menu_prompt(result.text) or self._menu
+            self._menu = ask
+            # Warn on *every* turn while the game is over, not only on the turn that ended it.
+            # "The game has ended" once, then nothing, is how the agent ends up reading the game's
+            # rejection of a guess as a broken game. This is the one fact blocking progress.
+            where = f' It is asking: "{ask}"' if ask else ""
+            self._warnings.append(
+                f"The game has ended.{where} Answer that prompt — RESTART plays again"
+                + (", RESTORE returns to a save" if self.saves.enabled else "")
+                + ". Nothing else will be accepted until you do.")
         if cmd and by == "agent":
             self._check_loops(cmd, result.text)
         self.emit(StateChanged(self.state))
@@ -433,6 +447,24 @@ class Session:
         self._recent = (self._recent + [key])[-6:]
         if self._recent.count(key) >= 3:
             self._warnings.append(f"You have tried '{cmd}' here several times with the same result. Try something different.")
+
+        # The same *answer* whatever was typed is a prompt we are not speaking: a death menu, a
+        # y/n question, a "press SPACE". Hashing room+command+text misses it, because every guess
+        # is a different command. A live session spent ninety turns here.
+        said = (text or "").strip().lower()[:400]
+        if said:
+            self._recent_out = (self._recent_out + [said])[-6:]
+            if self._recent_out.count(said) >= 3 and said not in self._warned_out:
+                self._warned_out.add(said)
+                first = next((l.strip() for l in text.splitlines() if l.strip()), said)
+                ask = menu_prompt(text)
+                hint = f' It is asking: "{ask}"' if ask else ""
+                self._warnings.append(
+                    f"The game gives the same answer whatever you type: \"{first[:120]}\".{hint} "
+                    "Typing another guess will not help — answer the question it is showing, "
+                    "or say what you are stuck on.")
+                self.emit(Info("Stuck on a prompt: repeating guesses will not clear it.", "warn"))
+
         if self.agent_moves - self._last_progress_move >= self.cfg.stall_moves:
             self._last_progress_move = self.agent_moves
             self._warnings.append(f"No new rooms or points in the last {self.cfg.stall_moves} moves. "
@@ -440,6 +472,14 @@ class Session:
 
     # ------------------------------------------------------------------ saves
     async def _save(self, slot: str) -> None:
+        # A save taken at the end-of-game prompt is a photograph of the death screen: restoring it
+        # lands you back at the menu with no way out. This one is worth refusing loudly.
+        if self.state.game_over:
+            why = ("the game has ended — a save now would only remember the death screen. "
+                   "Type RESTART to play again.")
+            self._pending_text.append(f"[ifagent] Could not save: {why}")
+            self.emit(Info(f"Save refused: {why}", "warn"))
+            return
         ok, why = self.saves.can_save(slot)
         if not ok:
             self._pending_text.append(f"[ifagent] Could not save: {why}")
@@ -459,8 +499,12 @@ class Session:
             self.emit(Info(f"Restore failed: {e.args[0]}", "warn"))
             return
         snap, st = saved.snapshot
+        dead_slot = bool(st.get("game_over"))
         try:
-            result = await asyncio.to_thread(self.backend.restore_state, snap)
+            # Never type into a game that is waiting on an answer: at a death menu a LOOK is an
+            # invalid answer, and the complaint it prints ("Please give one of the answers above")
+            # reads to the agent like a corrupt game rather than an unanswerable prompt.
+            result = await asyncio.to_thread(self.backend.restore_state, snap, not dead_slot)
         except Exception as e:  # a dead interpreter almost always fails here
             why = f"the game could not go back to it ({e})"
             self._pending_text.append(f"[ifagent] Could not restore: {why}")
@@ -473,6 +517,15 @@ class Session:
         self.emit(Info(f"Restored slot {slot!r}.", "good"))
         await self._after_turn(None, result, by="system", label=f"RESTORE {slot}")
         self._pending_text[-1] = f"[ifagent] Restored slot {slot!r}.\n" + self._pending_text[-1]
+        if dead_slot:
+            # _after_turn reads game_over from the turn, and a restored-but-silent turn looks alive.
+            self.state.game_over = True
+            msg = (f"Slot {slot!r} was saved after the game had ended, so you are back at the "
+                   "end-of-game prompt and cannot play from here. Type RESTART to start again.")
+            self._warnings.append(msg)
+            self._pending_text[-1] += f"\n[ifagent] {msg}"
+            self.emit(Info(msg, "warn"))
+            self.emit(StateChanged(self.state))
 
     def _state_snapshot(self) -> dict:
         return self.state.snapshot()

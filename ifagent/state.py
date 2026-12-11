@@ -147,7 +147,9 @@ class GameState:
         if result.died:
             self.deaths += 1
         self.won = self.won or result.won
-        self.game_over = result.game_over
+        # Sticky: one turn that does not re-detect the ending used to clear the flag, so a session
+        # sitting at a death menu believed it was playing and never warned again.
+        self.game_over = self.game_over or result.game_over
         return {
             "new_room": new_room,
             "room_changed": room != prev_room,
@@ -169,6 +171,9 @@ class GameState:
             "score": self.score, "moves": self.moves, "room": self.room,
             "inventory": list(self.inventory), "inventory_from_game": self.inventory_from_game,
             "notes": self.notes, "subgoal": self.subgoal,
+            # Whether the game had already ended when this was taken. Without it a restore into a
+            # death screen looks like a healthy restore, which is how a session can loop forever.
+            "game_over": self.game_over,
         }
 
     def restore_from(self, snap: dict) -> None:
@@ -179,8 +184,10 @@ class GameState:
         self.inventory_from_game = bool(snap.get("inventory_from_game", False))
         self.notes = snap.get("notes", self.notes)
         self.subgoal = snap.get("subgoal", self.subgoal)
-        self.won = False
-        self.game_over = False
+        self.won = bool(snap.get("won", False))
+        # A slot taken at the end-of-game prompt restores to that prompt. Saying so is the
+        # difference between "you are back in the game" and a session that cannot move.
+        self.game_over = bool(snap.get("game_over", False))
 
     def render(self, for_agent: bool = True) -> str:
         """Compact text form. The same text goes to the agent and the side panel."""
@@ -203,6 +210,10 @@ class GameState:
         if self.valid_actions and for_agent:
             parts.append("SOME VALID ACTIONS HERE: " + "; ".join(self.valid_actions[:30]))
         parts.append(f"MAP ({len(self.automap.rooms)} rooms; * = you are here):\n" + (self.automap.render(self.room) or "  (nothing yet)"))
+        if self.game_over:
+            # In the block the agent is told to trust, not only in a NOTE that arrives once.
+            parts.append("GAME OVER: yes — this game has ended. It only accepts RESTART "
+                         "(or RESTORE/QUIT) until you answer its question.")
         parts.append("YOUR NOTES:\n" + self.render_notes())
         if self.commands:
             parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))

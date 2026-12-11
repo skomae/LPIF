@@ -32,7 +32,10 @@ and your save options. Facts in STATE come from the game itself where possible.
 # Saving
 {saves}
 Typing SAVE, RESTORE, UNDO or QUIT into the game does nothing here; use the save tools instead.
-If you die, restore a save if you have one, otherwise type RESTART.
+If the game ends it will ask you a question — usually "Would you like to RESTART, RESTORE a saved
+game or QUIT?". Answer it with one of the words it offers: RESTART plays again from the beginning.
+Guessing at that prompt ("no", "1", "options") only gets you the same rejection every time, and a
+save taken *at* that prompt is worthless because it restores to the same dead screen.
 """
 
 SAVE_RULES = {

@@ -60,8 +60,12 @@ class GameBackend(ABC):
         """Return an opaque snapshot of the current game state."""
 
     @abstractmethod
-    def restore_state(self, snapshot: Any) -> TurnResult:
-        """Go back to a snapshot from save_state(). Returns a short description (often a LOOK)."""
+    def restore_state(self, snapshot: Any, probe: bool = True) -> TurnResult:
+        """Go back to a snapshot from save_state(). Returns a short description (often a LOOK).
+
+        `probe=False` means "do not type anything" — for a snapshot taken while the game was
+        waiting on an answer, where a LOOK is not a command it accepts.
+        """
 
     def close(self) -> None:
         pass
@@ -88,7 +92,7 @@ class ReplayMixin:
     def save_state(self) -> Any:
         return list(self._history)
 
-    def restore_state(self, snapshot: Any) -> TurnResult:
+    def restore_state(self, snapshot: Any, probe: bool = True) -> TurnResult:
         commands = list(snapshot)
         self._restart()  # type: ignore[attr-defined]
         self._history = []
@@ -139,6 +143,19 @@ _GAME_OVER = re.compile(
     re.I,
 )
 _ROOM_HEADING = re.compile(r"^(?P<name>[A-Z][\w'’\-, ]{1,48}?)(?:\s*\((?:on|in) [^)]*\))?$")
+
+
+def menu_prompt(text: str) -> str | None:
+    """The question the game is waiting on, if it is waiting on one.
+
+    A death ends with a menu ("Would you like to RESTART, RESTORE a saved game or QUIT?"). An agent
+    that is told *the game ended* still has to guess the wording; quoting the question removes the
+    guess, and with it the ten turns spent typing "no", "1", "options", "exit".
+    """
+    for line in reversed([l.strip() for l in text.splitlines() if l.strip()]):
+        if line.endswith("?") and re.search(r"\b(restart|restore|quit|score)\b", line, re.I):
+            return line[:200]
+    return None
 
 
 def detect_ending(text: str) -> tuple[bool, bool, bool]:

@@ -79,3 +79,28 @@ def test_notes_below_the_limit_are_left_alone():
     rendered = s.render()
     assert "the key fits the door" in rendered
     assert "rewrite them shorter" not in rendered
+
+
+def test_a_snapshot_knows_whether_the_game_had_ended():
+    s = state_with_game([])
+    s.game_over = True
+    snap = s.snapshot()
+    s.game_over = False
+    s.restore_from(snap)
+    assert s.game_over is True, "a restore into a death screen must not look like a live game"
+
+
+def test_an_old_save_without_the_flag_still_restores_as_playable():
+    s = state_with_game([])
+    s.game_over = True
+    s.restore_from({"score": 1, "moves": 2, "room": "Shed"})
+    assert s.game_over is False
+
+
+def test_the_ending_question_is_quoted_not_guessed():
+    from ifagent.backends.base import menu_prompt
+
+    death = ("*** Thanks for playing! ***\n\n"
+             "Would you like to RESTART, RESTORE a saved game or QUIT?")
+    assert menu_prompt(death) == "Would you like to RESTART, RESTORE a saved game or QUIT?"
+    assert menu_prompt("You can't go that way.") is None
