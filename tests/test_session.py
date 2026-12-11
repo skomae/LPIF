@@ -253,3 +253,24 @@ async def test_the_player_can_name_a_save_and_the_agent_sees_the_name(testgame, 
     assert session.saves.slots["a"].label == "before the well"
     assert '"before the well"' in session.saves.describe(), "the slot list the agent reads carries it"
     assert '"before the well"' in "".join(session._pending_text), "and so does the save message"
+
+
+
+async def test_an_ending_is_recorded_and_collecting_does_not_stop_the_run(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["n", "e", "jump", "look"], tmp_path, max_moves=4,
+                                collect_endings=True, stop_when_won=False)
+    await session.run()
+    assert session.state.endings, "the death is an ending, and it is remembered"
+    died = session.state.endings[-1]
+    assert not died.won and died.line
+    said = "\n".join(provider.observations)
+    assert "looking for *other* endings" in said, "in hunting mode the model is told to try again"
+    assert "ENDINGS SEEN" in provider.observations[-1]
+
+
+def test_a_win_ends_the_run_unless_we_are_hunting_endings(testgame, tmp_path):
+    session, _, _ = make(testgame, [], tmp_path)
+    session.state.won = True
+    assert session._limit_reached() is not None, "the default still stops at the first win"
+    session.cfg.stop_when_won = False
+    assert session._limit_reached() is None, "hunting endings keeps the run alive"

@@ -36,6 +36,8 @@ def _add_game_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--interpreter", help="command line for dumb/remglk backends, e.g. 'dfrotz -m -p {story}'")
     p.add_argument("--saves", choices=SAVE_MODES, default="earned", help="save rules (default: earned)")
     p.add_argument("--goal", default="", help="what the agent should try to do")
+    p.add_argument("--endings", choices=["single", "all"], default="single",
+                   help="stop at the first win (default), or keep restarting to find the others")
     p.add_argument("--budget", type=float, help="stop when model spend reaches this many US dollars")
 
 
@@ -113,8 +115,10 @@ def _build(a: argparse.Namespace):
     cfg = resolve_model(a.model, load_presets(), **_model_overrides(a))
     backend = open_game(a.story, a.backend, a.interpreter, seed=a.seed)
     provider = make_provider(cfg)
+    hunt = getattr(a, "endings", "single") == "all"
     scfg = SessionConfig(goal=a.goal, mode=a.mode, max_moves=a.max_moves, max_cost=a.budget, save_mode=a.saves,
                          delay=a.delay, cooldown=a.cooldown, valid_actions=a.valid_actions,
+                         stop_when_won=not hunt, collect_endings=hunt,
                          log_dir=None if a.no_log else a.log_dir)
     return Session(backend, provider, scfg, Path(a.story).stem)
 

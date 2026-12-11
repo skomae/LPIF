@@ -102,6 +102,7 @@ function syncSettingsForm() {
   $('maxMovesInput').value = settings.maxMoves;
   $('cooldownInput').value = settings.cooldown;
   $('savesSel').value = settings.saves || 'earned';
+  $('endingsSel').value = settings.endings || 'single';
   $('noThinkingToggle').checked = settings.noThinking !== false;
   $('settingsMsg').textContent = p?.keyUrl ? `Get a key: ${p.keyUrl}` : (p?.hint || '');
   $('settingsMsg').className = 'msg';
@@ -254,6 +255,7 @@ function saveSettingsFromForm() {
     maxMoves: Math.max(1, Math.min(5000, Number($('maxMovesInput').value) || 200)),
     cooldown: Math.max(0, Math.min(120, Number($('cooldownInput').value) || 0)),
     saves: $('savesSel').value,
+    endings: $('endingsSel').value,
   };
   store.set('settings', settings);
   $('modelName').textContent = currentModelLabel();
@@ -263,6 +265,7 @@ function saveSettingsFromForm() {
     agent.settings = { ...settings, apiKey: keys[provider] || '' };
     // A change of save policy applies to the run in progress, not just the next one.
     if (['earned', 'unlimited', 'off'].includes(settings.saves)) agent.savesMode = settings.saves;
+    if (['single', 'all'].includes(settings.endings)) agent.endingsMode = settings.endings;
   }
   return providerReady();
 }

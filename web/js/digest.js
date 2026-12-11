@@ -82,6 +82,13 @@ export function endPromptOf(text) {
  * above." Knowing the game has ended is what makes it possible to refuse that save, and to tell
  * the model which words the prompt actually accepts.
  */
+export function endingKind(text) {
+  const body = String(text || '');
+  if (/\*\*\*+\s*(you (?:have )?won|you win|you have completed|the end)[^*]*\*\*\*+/i.test(body)) return 'win';
+  if (/\b(you (?:have )?(?:died|been killed|are dead)|you are dead|death|you lose|game over)\b/i.test(body)) return 'loss';
+  return 'unknown';
+}
+
 export function isEnding(text) {
   const body = stripTags(text || '');
   if (!body.trim()) return false;

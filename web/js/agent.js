@@ -4,7 +4,7 @@
 
 import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
-import { Digest, endPromptOf, isEnding, turnLine } from './digest.js';
+import { Digest, endingKind, endPromptOf, isEnding, turnLine } from './digest.js';
 import { NOTEBOOK_MAX, applyNotebook, asItems, renderNotebook } from './notebook.js';
 import { trackInventory } from './inventory.js';
 
@@ -32,7 +32,7 @@ export function compactSystemPrompt({ game }) {
   ].join('\n');
 }
 
-export function systemPrompt({ game, goal, savesMode = 'earned' }) {
+export function systemPrompt({ game, goal, savesMode = 'earned', huntEndings = false }) {
   const saveRules = savesMode === 'off'
     ? `- Saving is turned off for this game. Play it out; a save will be refused. Restoring from an
   older slot is still allowed if one exists.`
@@ -44,6 +44,12 @@ export function systemPrompt({ game, goal, savesMode = 'earned' }) {
 - To save: {"action": "save", "slot": "a", "name": "before the well"} and nothing else. Slots are a, b and c. To go back:
   {"action": "restore", "slot": "a"}. Use them when the game turns dangerous: a slot remembers the
   room, score and move it was taken at, and everything after it is undone.`;
+  const hunt = huntEndings ? `
+
+# This run is hunting endings
+This game may end in more than one way — different wins, different deaths, different final scenes.
+Reaching one is not the end of the run: note what you learned and RESTART to look for another. The
+ENDINGS SEEN line lists what you have already found; a new ending is one that is not in that list.` : '';
   return `You are playing a classic interactive fiction (text adventure) game called "${game}". You type
 commands, the game answers in text. A person is watching you play and may send you advice or a new
 goal; their messages are marked "Player says". Treat them as helpful suggestions from a friend.
@@ -94,7 +100,7 @@ Reply with ONE JSON object and nothing else:
 {"command": "<the command to type>", "why": "<one or two sentences of reasoning>",
  "notes": "<your updated notes>", "subgoal": "<current subgoal or empty>",
  "notebookAdd": ["<line to append>"], "notebookDrop": ["<number or word>"]}
-No code fences, no prose around it.`;
+No code fences, no prose around it.${hunt}`;
 }
 
 export function observation({ gameText, stateText, playerMessages, warnings, earlier }) {
@@ -241,6 +247,8 @@ export class Agent {
     this.inventory = [];          // remembered, not authoritative — see js/inventory.js
     this.inventoryStale = false;
     this.inventoryConfirmed = false;   // the last word on it came from the game, not from us
+    this.endings = [];                 // every distinct ending this run has reached
+    this.endingsMode = 'single';       // 'single' stops at a win; 'all' restarts and hunts
     this.subgoal = '';
     this.rooms = [];
     this.score = null;
@@ -350,8 +358,40 @@ export class Agent {
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
       saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
-      gameEnded: this.gameEnded,
+      gameEnded: this.gameEnded, endings: this.endings.map((e) => ({ ...e })),
+      endingsMode: this.endingsMode,
     };
+  }
+
+  /**
+   * Record an ending, deduplicated by what the game actually said.
+   *
+   * Two wins that share "*** You have won ***" but close differently are different endings, so the
+   * key is the tail of the text with the restart menu removed — not the marked line.
+   */
+  noteEnding(text) {
+    const body = String(text || '');
+    const cut = body.search(/(would you like to|do you want to|\(?type restart|restart, restore)/i);
+    const tail = (cut >= 0 ? body.slice(0, cut) : body).replace(/\s+/g, ' ').trim().toLowerCase();
+    const key = `${endingKind(text)}|${tail.slice(-400)}`;
+    if (this.endings.some((e) => e.key === key)) return null;
+    const lines = body.split('\n').map((l) => l.trim()).filter(Boolean);
+    const markedAt = lines.map((l, i) => (l.includes('***') ? i : -1)).filter((i) => i >= 0);
+    let line;
+    if (markedAt.length) {
+      const i = markedAt[markedAt.length - 1];
+      const head = lines[i].replace(/\*/g, '').trim();
+      // The marked line is usually boilerplate ("You have won"); the scene after it is the ending.
+      const extra = lines.slice(i + 1).find((l) => !l.includes('***') &&
+        !/(would you like to|do you want to|type restart|restart, restore)/i.test(l));
+      line = (extra ? `${head} — ${extra}` : head).slice(0, 120);
+    } else {
+      line = (lines[lines.length - 1] || 'the game ended').slice(0, 120);
+    }
+    const ending = { n: this.endings.length + 1, won: endingKind(text) === 'win', line, key,
+      room: this.room, moves: this.moves };
+    this.endings.push(ending);
+    return ending;
   }
 
   /** One line telling the model, every turn, which prompt it is failing to answer. */
@@ -385,6 +425,8 @@ export class Agent {
         + `(or RESTORE/QUIT) until you answer its question.`] : []),
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
+      ...(this.endings.length ? [`ENDINGS SEEN: ${this.endings.length} distinct — ` +
+        this.endings.slice(-3).map((e) => `E${e.n} ${e.won ? 'win' : 'loss'}: "${e.line}"`).join('; ')] : []),
       this.inventory.length
         ? (this.inventoryConfirmed
             ? `INVENTORY (the game's answer): ${this.inventory.join(', ')}` +
@@ -406,7 +448,8 @@ export class Agent {
     this.finished = false;
     this.system = this.settings?.provider === 'wasm'
       ? compactSystemPrompt({ game: this.gameName })
-      : systemPrompt({ game: this.gameName, goal: this.goal, savesMode: this.savesMode });
+      : systemPrompt({ game: this.gameName, goal: this.goal, savesMode: this.savesMode,
+                       huntEndings: this.endingsMode === 'all' });
 
     try {
       while (this.running) {
@@ -685,7 +728,22 @@ export class Agent {
     } else if (isEnding(text)) {
       this.gameEnded = true;
       this.endPrompt = endPromptOf(text) || this.endPrompt;
-      this.h.onInfo?.({ level: 'error', text: 'The game has ended (a death or a victory).' });
+      const ending = this.noteEnding(text);
+      if (ending) {
+        const kind = ending.won ? 'win' : 'loss';
+        this.h.onInfo?.({ level: ending.won ? 'good' : 'error',
+          text: `Ending E${ending.n} recorded (${kind}): ${ending.line}` });
+        if (this.endingsMode === 'all') {
+          this.pendingText.push(`That was ending E${ending.n} (${kind}) and it is now recorded. ` +
+            `This run is hunting endings: RESTART and take a different path — a game that ends one ` +
+            `way usually ends several. You have found ${this.endings.length} so far.`);
+        } else if (ending.won) {
+          this.stop(`ending E${ending.n} (win): ${ending.line}`);
+          return;
+        }
+      } else {
+        this.h.onInfo?.({ level: 'error', text: 'The game has ended (a death or a victory).' });
+      }
     }
 
     const inv = trackInventory(this.inventory, cmd, text);

@@ -116,6 +116,7 @@ class SessionConfig:
     stall_moves: int = 40            # nudge after this many moves without progress
     log_dir: str | None = "runs"
     stop_when_won: bool = True
+    collect_endings: bool = False    # keep restarting after a win and hunt for other endings
 
 
 @dataclass
@@ -216,7 +217,8 @@ class Session:
 
     # ------------------------------------------------------------------ main loop
     async def run(self) -> Finished:
-        self.provider.start(prompts.system_prompt(self.game_name, self.state.goal, self.saves.mode),
+        self.provider.start(prompts.system_prompt(self.game_name, self.state.goal, self.saves.mode,
+                                                  hunt_endings=self.cfg.collect_endings),
                             saves_enabled=self.saves.enabled)
         self.log.write_json("meta.json", {
             "game": self.game_name, "model": self.provider.cfg.name, "model_id": self.provider.cfg.model,
@@ -490,6 +492,21 @@ class Session:
         elif shown and by == "agent":
             prefix = f"> {shown}\n"
         self._pending_text.append(prefix + result.text)
+
+        # An ending is one of the things worth remembering: games with several win states are only
+        # navigable if the player knows which ones they have already seen.
+        if result.won or self.state.game_over:
+            ending = self.state.note_ending(result.text, bool(result.won))
+            if ending is not None:
+                kind = "win" if ending.won else "death"
+                self.emit(Info(f"Ending E{ending.n} recorded ({kind}): {ending.line}", "good" if ending.won else "warn"))
+                self.log.write("ending", n=ending.n, won=ending.won, line=ending.line)
+                if self.cfg.collect_endings:
+                    self._warnings.append(
+                        f"That was ending E{ending.n} ({kind}), and it is now recorded. This run is "
+                        f"looking for *other* endings: RESTART and take a different path — a game "
+                        f"that ends one way usually ends several. You have found "
+                        f"{len(self.state.endings)} so far.")
 
         earned = self.saves.on_progress(changes["score_delta"], changes["new_room"])
         if earned:
