@@ -5,7 +5,7 @@ import pytest
 from ifagent.backends import TurnResult, open_game
 from ifagent.config import resolve_model
 from ifagent.providers.scripted import ScriptedProvider
-from ifagent.session import AgentAction, Finished, MoveLimit, Session, SessionConfig
+from ifagent.session import AgentAction, Finished, Info, MoveLimit, Session, SessionConfig
 
 from .conftest import WALKTHROUGH
 
@@ -383,3 +383,16 @@ def test_extend_moves_defaults_to_the_starting_budget(testgame, tmp_path):
     assert session.move_step == 400
     assert session.extend_moves() == 800
     assert session.extend_moves(100) == 900
+
+
+async def test_ten_identical_turns_tell_the_agent_to_stop_doing_that(testgame, tmp_path):
+    # The guard has to reach the model, not just the log: the observation it reads next is where the
+    # instruction has to be. Ten turns of the same command and the same answer is the point where a
+    # suggestion is no longer enough.
+    session, provider, events = make(testgame, ["look"] * 12, tmp_path, max_moves=12)
+    await session.run()
+    said = "\n".join(provider.observations)
+    assert "Stop typing 'look'" in said, "the model must be told, not just the player"
+    assert "wasted turn" in said
+    warned = [e for e in events if isinstance(e, Info) and "same answer" in getattr(e, "text", "")]
+    assert warned, "the log has to show the guard firing"
