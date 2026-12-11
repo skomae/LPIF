@@ -3,7 +3,10 @@
 // Bump CACHE when shipping a change — an old worker otherwise serves old code
 // for a load, which looks exactly like "the deploy did nothing".
 
-const CACHE = 'lpif-v27';
+const CACHE = 'lpif-v28';
+// Story files are large and never change, so they live in their own cache: a deploy replaces the
+// shell and must not throw away every game the player has already downloaded for offline use.
+const GAMES = 'lpif-games';
 
 const SHELL = [
   './',
@@ -26,6 +29,7 @@ const SHELL = [
   'vendor/transformers/transformers.min.js',
   'icons/icon-192.png',
   'icons/icon-512.png',
+  'icons/icon-maskable-512.png',
 ];
 
 self.addEventListener('install', (event) => {
@@ -40,7 +44,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const names = await caches.keys();
-    await Promise.all(names.filter((n) => n !== CACHE).map((n) => caches.delete(n)));
+    await Promise.all(names.filter((n) => n !== CACHE && n !== GAMES).map((n) => caches.delete(n)));
     await self.clients.claim();
   })());
 });
@@ -70,10 +74,11 @@ self.addEventListener('fetch', (event) => {
   // Story files never change: cache-first, then keep them.
   if (url.pathname.includes('/games/')) {
     event.respondWith((async () => {
-      const hit = await caches.match(req);
+      const cache = await caches.open(GAMES);
+      const hit = await cache.match(req);
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) (await caches.open(CACHE)).put(req, res.clone());
+      if (res.ok) cache.put(req, res.clone());
       return res;
     })());
     return;
