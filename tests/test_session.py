@@ -166,3 +166,26 @@ async def test_a_notebook_too_long_is_reported_back(testgame, tmp_path):
     session, _, _ = make(testgame, [], tmp_path)
     kept, dropped = session.state.set_notebook([f"note {i}" for i in range(10)])
     assert len(kept) == 8 and len(dropped) == 2
+
+
+async def test_restarting_clears_the_flag_however_the_restart_happened(testgame, tmp_path):
+    # The live i-0 run: the model died, typed RESTART, the game started over — and every observation
+    # after that still said "GAME OVER", because the agent's restart path never cleared the flag and
+    # the flag is sticky. The model then restarted again and again, ruining the game it had.
+    session, provider, _ = make(testgame, ["n", "e", "jump", "RESTART", "look"], tmp_path, max_moves=5)
+    await session.run()
+    obs = provider.observations
+    assert "GAME OVER" in obs[3], "the death has to be recognised in the first place"
+    assert "GAME OVER" not in obs[4], "a restart must clear it, or the app claims a dead game for ever"
+    assert session.state.game_over is False
+    assert session.state.room == "Garden", "and the new game is actually running"
+
+
+async def test_the_player_restart_clears_the_same_flag(testgame, tmp_path):
+    session, provider, _ = make(testgame, ["n", "e", "jump"], tmp_path, max_moves=3)
+    await session.run()
+    assert session.state.game_over
+    await session._run_player_command("restart")
+    await asyncio.sleep(0.2)
+    assert session.state.game_over is False
+    assert session.state.room, "the new game is running"
