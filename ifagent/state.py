@@ -101,6 +101,7 @@ class GameState:
     turns: int = 0                    # agent model calls
     inventory: list[str] = field(default_factory=list)
     inventory_from_game: bool = False  # True when the interpreter told us, not parsed from text
+    inventory_stale: bool = False      # a command may have changed it and we could not tell
     objects_here: list[str] = field(default_factory=list)
     valid_actions: list[str] = field(default_factory=list)
     last_output: str = ""
@@ -140,8 +141,12 @@ class GameState:
 
         if facts.inventory is not None:
             self.inventory, self.inventory_from_game = facts.inventory, True
+            self.inventory_stale = False
         elif command is not None and command.lower().strip() in _INV_CMDS:
             self.inventory, self.inventory_from_game = _parse_inventory(result.text), False
+            self.inventory_stale = False
+        elif command is not None:
+            self.track_inventory(command, result.text)
         if facts.objects_here is not None:
             self.objects_here = facts.objects_here
         if facts.valid_actions is not None:
@@ -165,9 +170,75 @@ class GameState:
             "game_over": result.game_over,
         }
 
+    def track_inventory(self, command: str, text: str) -> None:
+        """Keep INVENTORY honest when the interpreter cannot read the game's memory.
+
+        Jericho in its rich build hands us the real inventory every turn. Without it (the lite
+        build, other engines, the browser) the list was only ever refreshed when the model typed
+        INVENTORY, so a run that took a key twice went on believing it carried nothing. Here we
+        follow the game's own replies instead: "Taken." adds what the command named, "Dropped."
+        removes it, and a command that might have changed the inventory without saying so leaves the
+        list *stale* — still shown, but flagged, because a wrong inventory is worse than an
+        acknowledged unknown.
+        """
+        cmd = (command or "").strip()
+        if not cmd:
+            return
+        verb = cmd.split()[0].lower()
+        obj = _object_of(cmd)
+        # Once we are following the game's wording instead of its memory, the list is our
+        # recollection and must not be presented as the interpreter's answer.
+        self.inventory_from_game = False
+        if _INV_EMPTY.search(text):
+            self.inventory, self.inventory_from_game, self.inventory_stale = [], False, False
+            return
+        if verb in _TAKE_VERBS:
+            if _INV_TAKEN.search(text):
+                if obj:
+                    self._remember_carrying(obj)
+                self.inventory_stale = False
+            elif not _INV_REFUSED.search(text):
+                self.inventory_stale = True
+            return
+        if verb in _RELEASE_VERBS:
+            if _INV_DROPPED.search(text):
+                if obj:
+                    self._forget_carrying(obj)
+                self.inventory_stale = False
+            elif not _INV_REFUSED.search(text):
+                self.inventory_stale = True
+            return
+        if verb in _CONSUME_VERBS:
+            # Eating, burning, pouring, breaking: the object may simply stop existing.
+            if obj:
+                self._forget_carrying(obj)
+                self.inventory_stale = False
+            else:
+                self.inventory_stale = True
+
+    def _remember_carrying(self, obj: str) -> None:
+        name = obj.strip()
+        if not name:
+            return
+        low = name.lower()
+        if any(low in item.lower() or item.lower() in low for item in self.inventory):
+            return
+        self.inventory.append(name)
+
+    def _forget_carrying(self, obj: str) -> None:
+        low = obj.strip().lower()
+        if not low:
+            return
+        keep = [i for i in self.inventory if not (low in i.lower() or i.lower() in low)]
+        if len(keep) == len(self.inventory) and keep:
+            # Named nothing we hold — maybe an adjective we did not record ("gold key" vs "key").
+            keep = [i for i in self.inventory if not set(low.split()) & set(i.lower().split())]
+        self.inventory = keep
+
     def forget_inventory(self) -> None:
         """Drop the stale list. Used when the game state changed underneath us (restore)."""
         self.inventory, self.inventory_from_game = [], False
+        self.inventory_stale = False
 
     def snapshot(self) -> dict:
         """Everything a save slot must carry. The interpreter holds the world; this holds
@@ -176,6 +247,7 @@ class GameState:
         return {
             "score": self.score, "moves": self.moves, "room": self.room,
             "inventory": list(self.inventory), "inventory_from_game": self.inventory_from_game,
+            "inventory_stale": self.inventory_stale,
             "notes": self.notes, "subgoal": self.subgoal,
             "notebook": list(self.notebook),
             # Whether the game had already ended when this was taken. Without it a restore into a
@@ -189,6 +261,7 @@ class GameState:
         self.room = snap.get("room", self.room)
         self.inventory = list(snap.get("inventory") or [])
         self.inventory_from_game = bool(snap.get("inventory_from_game", False))
+        self.inventory_stale = bool(snap.get("inventory_stale", False))
         # Memory — notes, subgoal, notebook — is the player's, not the game's. A restore rewinds
         # the world; it must not unlearn what the agent worked out since, or every restore costs it
         # the very knowledge that made the replay worth doing. A *fresh* session restoring a save
@@ -215,10 +288,17 @@ class GameState:
             f"SCORE: {score}    MOVES: {self.moves}    DEATHS: {self.deaths}    RESTORES: {self.restores}",
         ]
         if self.inventory:
-            src = "" if self.inventory_from_game else " (from your last INVENTORY)"
-            parts.append(f"INVENTORY{src}: " + ", ".join(self.inventory))
+            if self.inventory_from_game:
+                parts.append("INVENTORY (from the game): " + ", ".join(self.inventory))
+            else:
+                # Not the game's answer, only what we remember it said. Saying so is the difference
+                # between a hint the model can trust and a fact it will act on blindly.
+                why = "; something may have changed it since" if self.inventory_stale else ""
+                parts.append(f"INVENTORY (your reminder, not the game's answer — type INVENTORY to "
+                             f"confirm{why}): " + ", ".join(self.inventory))
         else:
-            parts.append("INVENTORY: " + ("empty" if self.inventory_from_game else "(unknown - type INVENTORY to check)"))
+            parts.append("INVENTORY: " + ("empty (from the game)" if self.inventory_from_game
+                                          else "(unknown — type INVENTORY to confirm)"))
         if self.objects_here:
             parts.append("OBJECTS HERE: " + ", ".join(self.objects_here))
         if self.valid_actions and for_agent:
@@ -343,6 +423,40 @@ def _clean_item(raw: object) -> str:
 # Public name: the session needs the same judgement when it decides whether to tell the model that
 # the command was rejected by the game's vocabulary rather than by its own reasoning.
 looks_invalid = _looks_invalid
+
+
+# Verbs that move things into and out of the player's hands, and the words games use to confirm it.
+_TAKE_VERBS = {"take", "get", "grab", "pick", "buy", "steal", "wear", "wield", "remove"}
+_RELEASE_VERBS = {"drop", "put", "place", "give", "throw", "discard", "insert"}
+_CONSUME_VERBS = {"eat", "drink", "consume", "break", "burn", "light", "cut", "fill", "empty", "pour",
+                  "smash", "destroy", "throw"}
+_INV_TAKEN = re.compile(r"\b(taken?|you (?:take|pick up|get|now have|are now carrying)|"
+                        r"ok(?:ay)?,? you (?:take|pick|now have))\b", re.I)
+_INV_DROPPED = re.compile(r"\b(dropped?|you (?:drop|put|place|give|throw|discard)|"
+                          r"you are (?:no longer|not) carrying)\b", re.I)
+_INV_EMPTY = re.compile(r"(empty[- ]handed|carrying nothing|not carrying anything|have nothing)", re.I)
+_INV_REFUSED = re.compile(r"(can'?t|cannot|won'?t fit|(?:not|hardly) portable|too heavy|"
+                          r"already (?:have|carrying)|don'?t have|not holding|nothing to)", re.I)
+
+
+def _object_of(command: str) -> str | None:
+    """The thing a command acts on: "take the brass key from the purse" -> "brass key"."""
+    words = command.split()
+    if len(words) < 2:
+        return None
+    if words[0].lower() == "pick" and len(words) > 2 and words[1].lower() == "up":
+        words = words[2:]
+    else:
+        words = words[1:]
+    stop = {"in", "into", "on", "onto", "from", "with", "to", "at", "for", "under", "behind", "off"}
+    kept: list[str] = []
+    for word in words:
+        if word.lower() in stop:
+            break
+        kept.append(word)
+    while kept and kept[0].lower() in {"the", "a", "an", "my", "your", "his", "her", "its"}:
+        kept.pop(0)
+    return " ".join(kept).strip().rstrip(".,") or None
 
 
 def _parse_inventory(text: str) -> list[str]:

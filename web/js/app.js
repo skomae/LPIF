@@ -472,6 +472,12 @@ function renderMode(mode) {
 function renderState(s) {
   $('goalInput').value = s.goal || '';
   $('subgoal').textContent = s.subgoal || '—';
+  const inv = $('inventory');
+  if (inv) {
+    inv.textContent = (s.inventory || []).length
+      ? `${s.inventory.join(', ')}${s.inventoryStale ? ' · may have changed' : ''}`
+      : 'unknown — the AI has not looked';
+  }
   const nb = $('notebook');
   nb.replaceChildren(...(s.notebook || []).map((item) => {
     const li = document.createElement('li');
