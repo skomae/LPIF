@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>LPIF — let's play interactive fiction</title>
 <meta name="description" content="Watch an AI play interactive fiction. Runs the game in your browser; your API key never leaves this device.">
 <meta name="theme-color" content="#0f1115">
@@ -30,7 +30,7 @@
 
   <div class="spacer"></div>
   <button id="updateBtn" class="chip update" title="A new version is installed — reload to use it" hidden>Update ready</button>
-  <button id="tabBtn" class="icon-btn tab-btn" title="Switch between the game and the AI">⇄</button>
+  <button id="stateBtn" class="chip" title="Goal, notebook, saves" aria-controls="statePane" aria-expanded="false">State</button>
   <button id="installBtn" class="icon-btn" title="Install as an app" hidden>
     <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
   </button>
@@ -58,6 +58,12 @@
     </form>
     <p id="micHint" class="mic-hint" role="status" hidden></p>
   </section>
+
+  <div id="splitter" class="splitter" role="separator" aria-orientation="horizontal"
+       aria-valuemin="15" aria-valuemax="85" aria-valuenow="58" tabindex="0"
+       title="Drag to resize · tap to hand the frame to one pane">
+    <span class="grip" aria-hidden="true"></span>
+  </div>
 
   <section id="agentPane" class="pane" aria-label="AI">
     <div class="pane-head">
@@ -135,6 +141,8 @@
     </div>
   </aside>
 </main>
+
+<div id="stateScrim" class="scrim" hidden></div>
 
 <!-- settings drawer -->
 <dialog id="settingsDlg" class="sheet">
