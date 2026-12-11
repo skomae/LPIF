@@ -25,6 +25,13 @@ name cannot tell its cells apart. Do not spend turns cataloguing it. Notice what
 on (an object, a smell, a sound, which way the passage leans), try a move that is not a compass
 direction, or leave the area and come back by another route.
 
+# Look at things
+STATE may end with "NOT LOOKED AT HERE": objects the interpreter says are in this room that you have
+not examined. That is how puzzles are solved and points are found — the description is scenery until
+you EXAMINE it. Read what a puzzle, an exit or a locked thing turns on first (the door, the grate,
+the machine); examine everything when you are stuck or a room seems empty. One examine is a turn;
+a guess made without one can cost a dozen.
+
 # Your inventory
 The INVENTORY line is your memory of what you carry, not the game's answer, unless it says
 "(from the game)". Games take things away, break them, or hand you something without a word. When

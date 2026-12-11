@@ -424,3 +424,38 @@ def test_a_room_that_loops_in_every_direction_says_so_in_short():
         s.automap.link("In Forest", d, "In Forest")
     line = next(l for l in s.render().splitlines() if "In Forest" in l)
     assert "↻ most directions (6)" in line, line
+
+
+def test_state_names_what_is_here_and_has_not_been_looked_at():
+    s = state_with_game([])
+    s.room = "Tool Shed"
+    s.apply(None, TurnResult(text="A tool shed. A brass key is here."),
+            Facts(objects_here=["brass key", "grate", "(missingThing)"]))
+
+    line = next(l for l in s.render().splitlines() if l.startswith("NOT LOOKED AT HERE"))
+    assert "brass key" in line and "grate" in line
+    assert "missing" not in line, "the interpreter's junk names must not reach the agent"
+
+    s.apply("examine key", TurnResult(text="Brass, and worn."), Facts(objects_here=["brass key", "grate"]))
+    line = next(l for l in s.render().splitlines() if l.startswith("NOT LOOKED AT HERE"))
+    assert "brass key" not in line and "grate" in line, line
+
+
+def test_looking_at_something_in_one_room_does_not_count_in_another():
+    s = state_with_game([])
+    s.room = "Tool Shed"
+    s.apply("examine grate", TurnResult(text="Rusty."), Facts(objects_here=["grate"]))
+    s.room = "Cellar"
+    s.apply(None, TurnResult(text="A cellar."), Facts(objects_here=["grate"]))
+    line = next(l for l in s.render().splitlines() if l.startswith("NOT LOOKED AT HERE"))
+    assert "grate" in line, "a grate in the cellar is not the grate in the shed"
+
+
+def test_the_reminder_names_a_few_things_and_counts_the_rest():
+    s = state_with_game([])
+    s.room = "Hall"
+    names = ["brass key", "grate", "lamp", "rope", "mirror"]
+    s.apply(None, TurnResult(text="A hall."), Facts(objects_here=names))
+    line = next(l for l in s.render().splitlines() if l.startswith("NOT LOOKED AT HERE"))
+    assert "(+2 more)" in line, line
+    assert line.count(",") == 2, line
