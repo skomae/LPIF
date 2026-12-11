@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { Digest, DIGEST_MAX, outcomeOf, turnLine } from '../js/digest.js';
+import { Digest, DIGEST_MAX, endPromptOf, isEnding, outcomeOf, turnLine } from '../js/digest.js';
 
 test('a turn becomes one line: the command, then what it produced', () => {
   const line = turnLine({ command: 'north' }, 'GAME OUTPUT:\n\nOld Winery\nThe attic, north end.');
@@ -71,4 +71,21 @@ test('the digest survives a round trip through JSON', () => {
   assert.equal(back.text(), d.text());
   assert.equal(back.folded, d.folded);
   assert.equal(back.turns, d.turns);
+});
+
+test('a death and its menu are recognised as the end of the game', () => {
+  const death = 'You dash across the street.\n\n    *** You have died ***\n\n' +
+    'Would you like to RESTART, RESTORE a saved game or QUIT?';
+  assert.equal(isEnding(death), true);
+  assert.equal(endPromptOf(death), 'Would you like to RESTART, RESTORE a saved game or QUIT?');
+});
+
+test('ordinary play is not an ending', () => {
+  assert.equal(isEnding('Old Winery\nA small cavity at the north end.'), false);
+  assert.equal(isEnding('You can\'t go that way.'), false);
+  assert.equal(endPromptOf('You can\'t go that way.'), null);
+});
+
+test('a victory counts too', () => {
+  assert.equal(isEnding('*** You have won ***\n\nIn that game you scored 100 out of a possible 100.'), true);
 });

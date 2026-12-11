@@ -143,6 +143,15 @@ and hold three at most; a point scored earns one, and so does every five new roo
 token, a restore is free. The agent asks for them in JSON — `{"action":"save","slot":"a"}` — and you
 can type `save a` / `restore b`, or use the buttons in the State panel.
 
+**When the game ends, saving is refused.** A slot written at a death or victory prompt is a
+photograph of that prompt: restoring it puts you back at "Would you like to RESTART, RESTORE a
+saved game or QUIT?" and nothing you type is accepted, because the game is waiting for one of those
+words. A live terminal session spent ninety turns and eleven restores on exactly that. So:
+`gameEnded` is detected from the output (`isEnding`/`endPromptOf` in `digest.js`), the save buttons
+go dead until the game is restarted, the model is told which question it is failing to answer on
+every turn, and `GAME OVER: yes` appears in the STATE block. A slot recorded before that guard
+existed carries `gameOver` in its metadata, and restoring it says so plainly.
+
 The Z-machine's own SAVE and RESTORE opcodes are the only route to a memory image, so a save sends
 the verb and lets the interpreter hand its bytes to `BrowserIO.save()`; the slot comes from the
 caller, not from a filename prompt. Each slot also stores what it looked like — room, move, score —

@@ -496,10 +496,11 @@ function renderState(s) {
  */
 function renderSlots(s) {
   const mode = s.savesMode || 'earned';
+  const ended = !!s.gameEnded;
   const tokens = s.saves ? s.saves.tokens : 1;
-  $('saveTokens').textContent = mode === 'earned'
-    ? `· ${tokens} token${tokens === 1 ? '' : 's'}`
-    : `· ${mode}`;
+  $('saveTokens').textContent = ended
+    ? '· game over'
+    : (mode === 'earned' ? `· ${tokens} token${tokens === 1 ? '' : 's'}` : `· ${mode}`);
   const host = $('slots');
   host.innerHTML = '';
   for (const entry of s.slots || []) {
@@ -515,8 +516,11 @@ function renderSlots(s) {
     const saveBtn = document.createElement('button');
     saveBtn.className = 'mini';
     saveBtn.textContent = 'save';
-    saveBtn.disabled = mode === 'off' || (mode === 'earned' && tokens <= 0);
-    saveBtn.title = mode === 'off' ? 'Saving is off for this game' : '';
+    // A save taken at the death screen is worthless — it restores to the same menu.
+    saveBtn.disabled = ended || mode === 'off' || (mode === 'earned' && tokens <= 0);
+    saveBtn.title = ended
+      ? 'The game has ended — type restart first'
+      : (mode === 'off' ? 'Saving is off for this game' : '');
     saveBtn.addEventListener('click', () => {
       if (agent) agent.saveSlot(entry.slot).catch((e) => toast(e.message, 'err'));
     });

@@ -61,6 +61,33 @@ export function outcomeOf(gameText, command = '') {
   return '';
 }
 
+const END_MENU = /(would you like to (restart|restore)|do you want to (restart|restore)|in that game you scored)/i;
+const END_MARK = /\*\*\*+\s*(you have died|you are dead|you died|you have won|you win|the end)[^*]*\*\*\*+/i;
+
+/** The end-of-game question, if the output contains one. */
+export function endPromptOf(text) {
+  const lines = stripTags(text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (line.endsWith('?') && /(restart|restore|quit|score)/i.test(line)) return line.slice(0, 200);
+  }
+  return null;
+}
+
+/**
+ * Has the game finished? A death or victory banner, or the menu that follows it.
+ *
+ * The terminal app hit a live failure here: an agent that died, saved the death screen, and then
+ * restored into it could not move — every command came back "Please give one of the answers
+ * above." Knowing the game has ended is what makes it possible to refuse that save, and to tell
+ * the model which words the prompt actually accepts.
+ */
+export function isEnding(text) {
+  const body = stripTags(text || '');
+  if (!body.trim()) return false;
+  return END_MENU.test(body) || END_MARK.test(body) || endPromptOf(body) !== null;
+}
+
 /** What the turn did, in one line. `action` is the parsed reply when it is available. */
 export function turnLine(action, gameText) {
   if (!action) return null;
