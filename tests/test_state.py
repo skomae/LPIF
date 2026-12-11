@@ -1,5 +1,6 @@
 """What a save slot has to carry, and who is allowed to count a restore."""
 
+from ifagent.backends.base import Facts, TurnResult
 from ifagent.saves import SaveBank
 from ifagent.state import NOTEBOOK_ITEM, NOTEBOOK_MAX, NOTES_LIMIT, GameState
 
@@ -226,3 +227,65 @@ def test_a_new_session_restoring_a_save_adopts_its_notebook():
     fresh.set_notebook([])
     fresh.restore_from(snap)                       # nothing of its own yet
     assert fresh.notebook == ["brass key in the shed"]
+
+
+def test_taking_something_shows_up_without_typing_inventory():
+    # The live i-0 run: three "Taken." and the STATE still said the inventory was unknown.
+    s = state_with_game([])
+    s.apply("take purse", TurnResult(text="Taken."), Facts())
+    s.apply("take key", TurnResult(text="Taken."), Facts())
+    assert s.inventory == ["purse", "key"]
+    assert not s.inventory_stale
+    line = next(l for l in s.render().splitlines() if l.startswith("INVENTORY"))
+    assert "purse, key" in line
+    assert "reminder" in line and "type INVENTORY to confirm" in line, \
+        "the list is our memory of the game, not the game's answer"
+
+
+def test_dropping_something_takes_it_out_again():
+    s = state_with_game([])
+    s.apply("take key", TurnResult(text="Taken."), Facts())
+    s.apply("drop key", TurnResult(text="Dropped."), Facts())
+    assert s.inventory == []
+
+
+def test_an_item_that_cannot_be_taken_is_not_added():
+    s = state_with_game([])
+    s.apply("take house", TurnResult(text="That's hardly portable."), Facts())
+    assert s.inventory == []
+    assert not s.inventory_stale
+
+
+def test_a_command_that_might_have_changed_it_is_flagged_rather_than_guessed():
+    s = state_with_game([])
+    s.apply("take key", TurnResult(text="Taken."), Facts())
+    s.apply("put key in box", TurnResult(text="The key slides out of sight."), Facts())
+    assert s.inventory_stale, "we no longer know, and saying so is better than being wrong"
+    line = next(l for l in s.render().splitlines() if l.startswith("INVENTORY"))
+    assert "may have changed it since" in line and "type INVENTORY to confirm" in line
+
+
+def test_the_interpreter_wins_when_it_can_see_the_inventory():
+    s = state_with_game([])
+    f = Facts()
+    f.inventory = ["lamp"]
+    s.apply("look", TurnResult(text="Garden."), f)
+    assert s.inventory == ["lamp"] and s.inventory_from_game and not s.inventory_stale
+
+
+def test_typing_inventory_clears_the_stale_flag():
+    s = state_with_game([])
+    s.apply("put key in box", TurnResult(text="Ok."), Facts())
+    assert s.inventory_stale
+    s.apply("inventory", TurnResult(text="You are carrying a lamp."), Facts())
+    assert not s.inventory_stale
+
+
+def test_the_stale_flag_survives_a_save_and_a_restore():
+    s = state_with_game([])
+    s.apply("take key", TurnResult(text="Taken."), Facts())
+    s.apply("put key in box", TurnResult(text="Ok."), Facts())
+    snap = s.snapshot()
+    fresh = state_with_game([])
+    fresh.restore_from(snap)
+    assert fresh.inventory_stale

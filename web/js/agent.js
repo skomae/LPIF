@@ -6,6 +6,7 @@ import { chat, providerConfig } from './providers.js';
 import { wasmModel } from './wasm.js';
 import { Digest, endPromptOf, isEnding, turnLine } from './digest.js';
 import { NOTEBOOK_MAX, applyNotebook, asItems, renderNotebook } from './notebook.js';
+import { trackInventory } from './inventory.js';
 
 export const DEFAULT_GOAL =
   'Play the game well: explore, solve its puzzles, raise the score and reach the ending.';
@@ -66,6 +67,10 @@ from the game itself.
   seen but left behind, dangers. Update them when you learn something; they are your long-term
   memory, because older turns may drop out of what you can see.
 - Set a SUBGOAL when you start working toward something specific.
+- The INVENTORY line is your memory of what you carry, not the game's answer: games take things
+  away, break them, or hand you something without a word. When what you carry actually matters — a
+  door to unlock, a light to burn, something to give — type INVENTORY and let the game answer. That
+  costs one move and settles it, which beats walking back for an item you may no longer have.
 - Keep a NOTEBOOK of up to 8 short numbered lines — a fact, a danger, a locked door, an item you
   left somewhere, someone who wants something, your guess at the puzzle. Write to it *whenever* you
   learn something worth keeping, not at the end: older turns drop out of what you can see, and this
@@ -230,6 +235,8 @@ export class Agent {
     this.goal = settings.goal || DEFAULT_GOAL;
     this.notes = '';
     this.notebook = [];
+    this.inventory = [];          // remembered, not authoritative — see js/inventory.js
+    this.inventoryStale = false;
     this.subgoal = '';
     this.rooms = [];
     this.score = null;
@@ -335,6 +342,7 @@ export class Agent {
   stateView() {
     return {
       goal: this.goal, notes: this.notes, subgoal: this.subgoal, notebook: [...this.notebook],
+      inventory: [...this.inventory], inventoryStale: this.inventoryStale,
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
       saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
@@ -373,6 +381,10 @@ export class Agent {
         + `(or RESTORE/QUIT) until you answer its question.`] : []),
       `MAP (${this.rooms.length} rooms): ${map}`,
       `SUBGOAL: ${this.subgoal || '(none)'}`,
+      this.inventory.length
+        ? `INVENTORY (your reminder, not the game's answer — type INVENTORY to confirm` +
+          `${this.inventoryStale ? '; something may have changed it since' : ''}): ${this.inventory.join(', ')}`
+        : 'INVENTORY: (unknown — type INVENTORY to confirm)',
       ...(this.notebook.length ? [renderNotebook(this.notebook)] : []),
       `NOTES: ${this.notes || '(empty)'}`,
     ].join('\n');
@@ -657,11 +669,17 @@ export class Agent {
     if (restarting) {
       this.gameEnded = false;
       this.endPrompt = null;
+      this.inventory = [];
+      this.inventoryStale = true;
     } else if (isEnding(text)) {
       this.gameEnded = true;
       this.endPrompt = endPromptOf(text) || this.endPrompt;
       this.h.onInfo?.({ level: 'error', text: 'The game has ended (a death or a victory).' });
     }
+
+    const inv = trackInventory(this.inventory, cmd, text);
+    this.inventory = inv.list;
+    this.inventoryStale = inv.stale;
 
     const prefix = by === 'player' ? `> ${cmd}   (typed by the player)\n` : `> ${cmd}\n`;
     this.pendingText.push(prefix + text);
@@ -788,6 +806,7 @@ export class Agent {
     // Slots written before this build could be a death screen; say so rather than letting the
     // agent discover it by watching every command get rejected.
     this.gameEnded = !!meta.gameOver;
+    this.inventoryStale = true;      // the world rewound; what we were carrying may differ
     if (this.gameEnded) {
       const why = `Slot ${label} was saved after the game had ended, so you are back at the ` +
         `end-of-game prompt and cannot play from here. Type RESTART to start again.`;
@@ -795,7 +814,8 @@ export class Agent {
       this.pendingText.push(`[${why}]`);
     }
     this.warnings.push(`You restored slot ${label}. Everything after that save did not happen; ` +
-      `your notes and map may describe things you have not done yet.`);
+      `your notes and map may describe things you have not done yet, and your INVENTORY line may ` +
+      `be wrong — type INVENTORY if it matters.`);
     this.h.onInfo?.({
       level: 'good',
       text: `Restored ${label}${meta.room ? ` — back in ${meta.room}` : ''}.`,

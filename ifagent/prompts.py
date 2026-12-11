@@ -18,6 +18,13 @@ restores, inventory, the rooms you have mapped (exits you have actually walked),
 notebook, your subgoal, and your save options. Facts in STATE come from the game itself where
 possible.
 
+# Your inventory
+The INVENTORY line is your memory of what you carry, not the game's answer, unless it says
+"(from the game)". Games take things away, break them, or hand you something without a word. When
+what you carry actually matters — a door to unlock, a light to burn, something to give — type
+INVENTORY and let the game answer. That costs one move and settles it, which is cheaper than
+walking back for an item you may have dropped. Put what matters into your NOTEBOOK too.
+
 # How to keep notes
 You have two places to write things down, and a human player would use both. Write to them
 *whenever* you learn something worth keeping — a fact about the world, a danger, a locked door,

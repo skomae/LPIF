@@ -143,6 +143,12 @@ and hold three at most; a point scored earns one, and so does every five new roo
 token, a restore is free. The agent asks for them in JSON — `{"action":"save","slot":"a"}` — and you
 can type `save a` / `restore b`, or use the buttons in the State panel.
 
+**The inventory line is a reminder, not a fact.** `js/inventory.js` follows the game's own wording
+("Taken.", "Dropped.", "You are empty-handed") to keep a list of what the AI is carrying, and flags
+it stale when a command might have changed it without saying so. The prompt tells the model plainly
+that `INVENTORY` is the answer and the line is only its memory — a wrong inventory is worse than an
+acknowledged unknown, and asking costs one move.
+
 **The AI keeps a notebook.** Up to eight short numbered lines in `js/notebook.js`: facts, dangers,
 locked doors, items left behind. Three edits, all optional per turn — `notebook` replaces the list,
 `notebookAdd` appends without re-sending it, `notebookDrop` removes by the number shown in the
