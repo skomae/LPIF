@@ -40,6 +40,10 @@ still have.
     "notebook": ["...", "..."]            replace the whole list
     "notebookAdd": ["..."]                append, without re-sending the rest
     "notebookDrop": ["2"] or ["well"]     remove by its number in the NOTEBOOK block, or by a word
+  Do not put in it what STATE already gives you every turn: the room, the map, what you carry, the
+  objects here, the score. Every one of those lines is re-sent whether or not you write it down, and
+  your copy goes stale the moment you move. Spend the space on what STATE cannot say: who someone is,
+  what a thing did when you tried it, a guess about how the puzzle works, a place to return to and why.
   Prefer add/drop for a single change: they cannot lose the lines you did not mention. Replacing
   the list means copying forward everything you still want. When it is full the new line is
   refused rather than overwriting an old one, so drop what you have finished with first.

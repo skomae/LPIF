@@ -145,6 +145,34 @@ _GAME_OVER = re.compile(
 _ROOM_HEADING = re.compile(r"^(?P<name>[A-Z][\w'’\-, ]{1,48}?)(?:\s*\((?:on|in) [^)]*\))?$")
 
 
+_MODAL_PATTERNS = (
+    # The Inform help menu: "N = next subject P = previous RETURN = read subject Q = resume game".
+    (re.compile(r"(N\s*=\s*next subject|Q\s*=\s*resume game|information is available on the "
+                r"following subjects)", re.I), "q",
+     "the interpreter's help screen (N next / P previous / Q resume)"),
+    # Any generic pager.
+    (re.compile(r"(--\s*more\s*--|\[MORE\]|press (?:any key|space|return) to continue|"
+                r"\(type q to (?:quit|continue)\))", re.I), "q", "a pager"),
+)
+
+
+def modal_screen(text: str) -> tuple[str, str] | None:
+    """A screen that is not the game and swallows commands, with the key that dismisses it.
+
+    Typing HELP in an Inform game opens the *interpreter's* help, a menu that wants a single key and
+    silently eats any command typed at it. In the live Lost Pig run, HELP returned an empty string and
+    the next three commands vanished, which reads to a model as a broken game. Returning the resume
+    key lets the session press it and say what happened.
+    """
+    body = text or ""
+    if len(body) > 4000:                     # a wall of menu text, not a game turn
+        body = body[:4000]
+    for pattern, key, why in _MODAL_PATTERNS:
+        if pattern.search(body):
+            return key, why
+    return None
+
+
 def menu_prompt(text: str) -> str | None:
     """The question the game is waiting on, if it is waiting on one.
 

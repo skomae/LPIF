@@ -63,6 +63,7 @@ class BrowserIO {
 
   /** Called by the VM when it wants a command: this is a turn boundary. */
   readLine(maxLength) {
+    this._charsSinceCommand = 0;
     return new Promise((resolve) => {
       this.s._onTurnEnd();                    // hand over the finished turn's text
       this.s._lineResolve = (value) => {
@@ -72,13 +73,20 @@ class BrowserIO {
     });
   }
 
-  /** Single-key prompts ("press SPACE", menus). Enter, throttled for polled reads. */
+  /**
+   * Single-key prompts ("press SPACE", menus).
+   *
+   * Always yields to the event loop: a menu that reads keys in a loop answered instantly and without
+   * yielding freezes the page (the Inform help screen paged through its subjects for ever, and the
+   * tab stopped responding — a live reproduction). After a dozen keys with no command prompt, answer
+   * with 'q', which every Inform menu treats as "resume the game", so a stuck menu cannot hold the
+   * interpreter hostage.
+   */
   async readChar(timeout) {
-    if (timeout && timeout > 0) {
-      await new Promise((r) => setTimeout(r, 15));
-      return 0;
-    }
-    return 13;
+    await new Promise((r) => setTimeout(r, timeout && timeout > 0 ? 15 : 0));
+    this._charsSinceCommand = (this._charsSinceCommand || 0) + 1;
+    if (this._charsSinceCommand === 12) return 113;      // 'q' — resume
+    return 13;                                           // RETURN
   }
 
   setWindow(n) { this.currentWindow = n; }
