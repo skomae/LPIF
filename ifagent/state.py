@@ -39,6 +39,10 @@ class AutoMap:
 
     rooms: dict[str, dict[str, str]] = field(default_factory=dict)   # room -> {direction: room}
     order: list[str] = field(default_factory=list)                  # first-visit order
+    # Directions that came back to a room *with the same name*. A forest maze, a ring of identical
+    # cells, "the twisty little passages, all alike" — the name cannot tell them apart, and dropping
+    # these edges (as this did) told the model the room had no exits at all.
+    loops: dict[str, set[str]] = field(default_factory=dict)
 
     def visit(self, room: str | None) -> bool:
         """Record a room; return True if it is new."""
@@ -49,10 +53,16 @@ class AutoMap:
         return True
 
     def link(self, src: str | None, command: str, dst: str | None) -> None:
-        if not src or not dst or src == dst:
-            return
         d = direction_of(command)
-        if d is None:
+        if not src or d is None:
+            return
+        if src == dst:
+            # Walked a direction and the room has the same name: a ring, or a maze of like-named
+            # cells. Remember which ways, so the model knows walking round is not progress.
+            self.visit(src)
+            self.loops.setdefault(src, set()).add(d)
+            return
+        if not dst:
             return
         self.visit(src)
         self.visit(dst)
@@ -65,11 +75,20 @@ class AutoMap:
         lines = []
         for room in self.order[-limit:]:
             exits = self.rooms[room]
-            ex = ", ".join(f"{d}→{r}" for d, r in sorted(exits.items())) or "no exits walked yet"
+            ex = ", ".join(f"{d}→{r}" for d, r in sorted(exits.items()))
+            loop = self.loops.get(room)
+            if loop:
+                # A maze can loop in every direction at once; listing eight letters costs a line of
+                # the agent's context to say "it all looks the same" — so say that instead.
+                shown = ", ".join(sorted(loop)) if len(loop) < 4 else f"most directions ({len(loop)})"
+                ex += ("; " if ex else "") + "↻ " + shown
             mark = "* " if room == highlight else "  "
-            lines.append(f"{mark}{room}: {ex}")
+            lines.append(f"{mark}{room}: {ex or 'no exits walked yet'}")
         if len(self.order) > limit:
             lines.insert(0, f"  ({len(self.order) - limit} earlier rooms not shown)")
+        if self.loops:
+            lines.append("  (↻ = went that way and came back to the same room name: a maze or a ring,"
+                         " not a dead end)")
         return "\n".join(lines)
 
 
@@ -313,6 +332,11 @@ class GameState:
             # Whether the game had already ended when this was taken. Without it a restore into a
             # death screen looks like a healthy restore, which is how a session can loop forever.
             "game_over": self.game_over,
+            # The map is knowledge, not world state: a fresh session adopting this save should
+            # inherit what the last one mapped, rings included.
+            "map": {"rooms": {r: dict(e) for r, e in self.automap.rooms.items()},
+                    "order": list(self.automap.order),
+                    "loops": {r: sorted(d) for r, d in self.automap.loops.items()}},
             "endings": [dict(n=e.n, won=e.won, line=e.line, room=e.room, score=e.score, key=e.key)
                         for e in self.endings],
         }
@@ -335,6 +359,12 @@ class GameState:
             self.subgoal = snap.get("subgoal", self.subgoal)
             if "notebook" in snap:
                 self.set_notebook(list(snap.get("notebook") or []))
+            if "map" in snap:
+                m = snap["map"]
+                self.automap = AutoMap(
+                    rooms={r: dict(exits) for r, exits in (m.get("rooms") or {}).items()},
+                    order=list(m.get("order") or []),
+                    loops={r: set(dirs) for r, dirs in (m.get("loops") or {}).items()})
         self.won = bool(snap.get("won", False))
         # A slot taken at the end-of-game prompt restores to that prompt. Saying so is the
         # difference between "you are back in the game" and a session that cannot move.
