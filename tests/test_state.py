@@ -336,3 +336,29 @@ def test_asking_inventory_gives_an_answer_not_another_unknown():
     assert "empty (from the game)" in s.render()
     s.apply("look", TurnResult(text="Tool Shed."), Facts())
     assert s.inventory_from_game, "a look cannot change what you carry"
+
+
+def test_endings_are_told_apart_by_their_last_scene_not_their_marker():
+    # Two wins share "*** You have won ***"; the scene after it is what makes them different.
+    menu = "\n\nWould you like to RESTART, RESTORE a saved game or QUIT?"
+    s = state_with_game([])
+    first = s.note_ending("*** You have won ***\nYou escape with the map." + menu, True)
+    assert first is not None and first.won and first.n == 1
+    assert s.note_ending("*** You have won ***\nYou escape with the map." + menu, True) is None, \
+        "the same ending is not new"
+    second = s.note_ending("*** You have won ***\nYou drift away in the balloon." + menu, True)
+    assert second is not None and second.n == 2
+    death = s.note_ending("*** You have died ***\nThe well swallows you." + menu, False)
+    assert death is not None and not death.won
+    line = next(l for l in s.render().splitlines() if l.startswith("ENDINGS"))
+    assert "3 distinct" in line and "balloon" in line
+
+
+def test_endings_survive_a_save_and_a_restore():
+    s = state_with_game([])
+    s.note_ending("*** You have died ***\nThe well swallows you.", False)
+    fresh = state_with_game([])
+    fresh.restore_from(s.snapshot())
+    assert len(fresh.endings) == 1
+    assert fresh.note_ending("*** You have died ***\nThe well swallows you.", False) is None, \
+        "a restored ending is still an ending we have seen"

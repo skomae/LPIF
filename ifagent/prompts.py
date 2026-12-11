@@ -98,8 +98,19 @@ SAVE_RULES = {
 }
 
 
-def system_prompt(game: str, goal: str, save_mode: str) -> str:
-    return SYSTEM.format(game=game, goal=goal or DEFAULT_GOAL, saves=SAVE_RULES[save_mode])
+HUNT_ENDINGS = """
+# This run is hunting endings
+This game may end in more than one way — different wins, different deaths, different final scenes.
+Reaching one is not the end of the run: report nothing, note what you learned, and RESTART to look
+for another. The ENDINGS SEEN line in STATE lists what you have already found; a new ending is one
+that is not in that list. Endings you have already seen are not progress. Vary more than one thing
+at a time: which way you went, what you carried, whom you helped, what you destroyed.
+"""
+
+
+def system_prompt(game: str, goal: str, save_mode: str, hunt_endings: bool = False) -> str:
+    text = SYSTEM.format(game=game, goal=goal or DEFAULT_GOAL, saves=SAVE_RULES[save_mode])
+    return text + (HUNT_ENDINGS if hunt_endings else "")
 
 
 def observation(game_text: str, state_text: str, saves_text: str, player_messages: list[str],

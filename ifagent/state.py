@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import hashlib
 from dataclasses import dataclass, field
 
 from .backends.base import Facts, TurnResult
@@ -83,6 +84,17 @@ _INV_LINE = re.compile(r"^\s*(?:an?|the|some|\d+)\s+.+", re.I)
 
 
 @dataclass
+class Ending:
+    """One way the game ended. Games with several win states are told apart by their last words."""
+    n: int
+    won: bool
+    line: str
+    room: str | None = None
+    score: int | None = None
+    key: str = ""
+
+
+@dataclass
 class GameState:
     """Everything known about the game right now. One object, shown to the player and the agent."""
 
@@ -106,6 +118,8 @@ class GameState:
     valid_actions: list[str] = field(default_factory=list)
     last_output: str = ""
     automap: AutoMap = field(default_factory=AutoMap)
+    endings: list[Ending] = field(default_factory=list)
+    _ending_keys: set[str] = field(default_factory=set)
     deaths: int = 0
     restores: int = 0                 # times the player went back to a save
     won: bool = False
@@ -237,6 +251,22 @@ class GameState:
             keep = [i for i in self.inventory if not set(low.split()) & set(i.lower().split())]
         self.inventory = keep
 
+    def note_ending(self, text: str, won: bool) -> Ending | None:
+        """Record the ending the game just gave us. None when we have seen this exact one before.
+
+        Two runs that both end "*** You have won ***" with the same closing scene are one ending; a
+        different win state says something different at the end. That sentence — not the score, not
+        the room — is what distinguishes them, so it is what we key on.
+        """
+        line = _ending_line(text)
+        key = hashlib.sha1(f"{int(bool(won))}|{_ending_tail(text)}".encode()).hexdigest()[:12]
+        if key in self._ending_keys:
+            return None
+        self._ending_keys.add(key)
+        ending = Ending(len(self.endings) + 1, bool(won), line, self.room, self.score, key)
+        self.endings.append(ending)
+        return ending
+
     def forget_inventory(self) -> None:
         """Drop the stale list. Used when the game state changed underneath us (restore)."""
         self.inventory, self.inventory_from_game = [], False
@@ -255,6 +285,8 @@ class GameState:
             # Whether the game had already ended when this was taken. Without it a restore into a
             # death screen looks like a healthy restore, which is how a session can loop forever.
             "game_over": self.game_over,
+            "endings": [dict(n=e.n, won=e.won, line=e.line, room=e.room, score=e.score, key=e.key)
+                        for e in self.endings],
         }
 
     def restore_from(self, snap: dict, keep_memory: bool = False) -> None:
@@ -269,6 +301,8 @@ class GameState:
         # the very knowledge that made the replay worth doing. A *fresh* session restoring a save
         # does adopt the saved memory: it has none of its own yet.
         if not keep_memory:
+            self.endings = [Ending(**e) for e in snap.get("endings") or []]
+            self._ending_keys = {e.key for e in self.endings if e.key}
             self.notes = snap.get("notes", self.notes)
             self.subgoal = snap.get("subgoal", self.subgoal)
             if "notebook" in snap:
@@ -289,6 +323,12 @@ class GameState:
             f"ROOM: {self.room or '(unknown)'}",
             f"SCORE: {score}    MOVES: {self.moves}    DEATHS: {self.deaths}    RESTORES: {self.restores}",
         ]
+        if self.endings:
+            shown = self.endings[-3:]
+            more = f" (last {len(shown)} of {len(self.endings)})" if len(self.endings) > 3 else ""
+            listed = "; ".join(
+                f'E{e.n} {"win" if e.won else "loss"}: "{e.line}"' for e in shown)
+            parts.append(f"ENDINGS SEEN: {len(self.endings)} distinct{more} — {listed}")
         if self.inventory:
             if self.inventory_from_game:
                 parts.append("INVENTORY (from the game): " + ", ".join(self.inventory))
@@ -463,6 +503,34 @@ def _object_of(command: str) -> str | None:
     while kept and kept[0].lower() in {"the", "a", "an", "my", "your", "his", "her", "its"}:
         kept.pop(0)
     return " ".join(kept).strip().rstrip(".,") or None
+
+
+_MENU_CUT = re.compile(r"(would you like to|do you want to|\(?type restart|restart, restore)", re.I)
+
+
+def _ending_tail(text: str) -> str:
+    """Everything the game said, minus the restart menu, as one lowercased string.
+
+    Two wins that share "*** You have won ***" but differ in the scene that follows are different
+    endings, so the whole tail is compared — not the marked line, which is often boilerplate.
+    """
+    body = text or ""
+    cut = _MENU_CUT.search(body)
+    if cut:
+        body = body[:cut.start()]
+    return " ".join(body.split()).lower()[-400:]
+
+
+def _ending_line(text: str) -> str:
+    """One line for the list: the game's marked closing line, plus the sentence after it."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    marked = [i for i, line in enumerate(lines) if "***" in line]
+    if marked:
+        i = marked[-1]
+        line = lines[i].replace("*", "").strip()
+        extra = next((l for l in lines[i + 1:] if "***" not in l and not _MENU_CUT.search(l)), "")
+        return (f"{line} — {extra}" if extra else line)[:120]
+    return (max(lines[-3:] or [""], key=len))[:120]
 
 
 def _parse_inventory(text: str) -> list[str]:

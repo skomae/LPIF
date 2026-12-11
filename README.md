@@ -203,3 +203,10 @@ Z-machine games.
 replies from the bundled games. Splitting on commas — the obvious rule — recovers 16% of the items;
 the boundary rule the app uses recovers all of them. It exits non-zero if any reply is read
 differently from a person, so it can run in CI.
+
+## More than one ending
+
+Some games end several ways. `--endings single` (the default) stops at the first win;
+`--endings all` records each ending and restarts to hunt for another. Endings are told apart by the
+game's own closing scene, not by its "*** You have won ***" marker, and the ENDINGS SEEN line in STATE
+lists what has already been found. The browser app has the same setting in the settings drawer.
