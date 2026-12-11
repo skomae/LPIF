@@ -309,3 +309,13 @@ async def test_help_opens_a_menu_and_the_session_closes_it(testgame, tmp_path):
     assert "interpreter's help screen" in said, "the model is told what it was looking at"
     assert "Dusty shelves" in provider.observations[1], "and the game resumed, so the turn was not wasted"
     assert "Do not use HELP" in said
+
+
+async def test_a_refusal_names_the_closest_thing_the_game_knows(testgame, tmp_path):
+    session, provider, _ = make(testgame, [], tmp_path)
+    session.state.objects_here = ["fountabowl", "(missingCave)", "pig"]
+    session.state.object_aliases = {"fountabowl": "fountain bowl"}
+    session._check_vocabulary("take bowl", "That's not a verb I recognise.")
+    hint = session._warnings[-1]
+    assert "'fountain bowl'" in hint, "quote the game's own words, not the table's spelling"
+    assert "fountabowl" not in hint

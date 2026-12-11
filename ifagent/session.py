@@ -20,7 +20,8 @@ from .backends.base import menu_prompt, modal_screen
 from .log import RunLog
 from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
 from .saves import SaveBank
-from .state import NOTEBOOK_MAX, GameState, looks_invalid
+from . import vocab
+from .state import NOTEBOOK_MAX, GameState, _object_of, looks_invalid
 
 MODES = ("auto", "step", "manual", "pause")
 _SAVE_CMD = re.compile(r"^(save|restore)\s+([abc])\b\s*(.*)$", re.I | re.S)
@@ -601,6 +602,18 @@ class Session:
         if self._unknown_streak >= 2:
             hint += (f" That is {self._unknown_streak} commands refused in a row — try COMMANDS, or "
                      f"re-read the room description, rather than guessing another phrasing.")
+        # The interpreter's object table is the only list of names the parser will accept. It is not
+        # shown to the model — the spellings are mangled — but when what it typed is close to
+        # something that is actually here, quoting the real name is evidence, not a diagnosis.
+        thing = _object_of(cmd)
+        if thing:
+            here = [n for n in (self.state.objects_here + self.state.inventory)
+                    if vocab.presentable(n)]
+            hit = vocab.closest(thing, here, cutoff=0.78)
+            if hit and vocab.normalise(hit[0]) != vocab.normalise(thing):
+                shown = self.state.display_name(hit[0])
+                hint += (f" There is something here close to '{thing}': the game calls it "
+                         f"'{shown}'. If that is what you meant, use that name.")
         self._warnings.append(hint)
         self.emit(Info(f"The game did not accept '{cmd}'.", "warn"))
 
