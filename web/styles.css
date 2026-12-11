@@ -234,6 +234,31 @@ kbd {
 .field input:focus, .field select:focus { border-color: #3a4a6b; }
 .field .row { display: flex; gap: 6px; }
 .field .row input { flex: 1; }
+
+/* The model picker. A <datalist> never opens on Firefox for Android, so the list is drawn here:
+   under the field (not floating over it — a phone keyboard and a clipped dialog are both worse
+   than a form that moves down), and scrollable on its own so forty models are still a short list. */
+.model-menu {
+  display: flex; flex-direction: column; gap: 2px;
+  margin-top: 6px; padding: 4px;
+  max-height: min(46vh, 340px); overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  background: var(--bg-3); border: 1px solid var(--line); border-radius: 9px;
+  scrollbar-width: thin;
+}
+.model-menu[hidden] { display: none; }
+.model-item {
+  background: none; border: 0; border-radius: 7px; color: var(--fg);
+  text-align: left; font: 13px var(--mono); padding: 11px 12px; min-height: 40px;
+  cursor: pointer; flex: 0 0 auto; overflow-wrap: anywhere;
+}
+.model-item:hover { background: var(--bg-2); }
+.model-item.on { background: var(--bg-2); color: var(--accent); outline: 1px solid var(--line); }
+.model-item .mi-kind { color: var(--fg-dim); font-size: 11.5px; margin-left: 6px; }
+/* On a phone the "list" button is a thumb target, not a mouse target. */
+@media (max-width: 560px) {
+  .model-row .mini { min-height: 42px; padding: 8px 16px; font-size: 13px; }
+}
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .msg { font-size: 12.5px; color: var(--warn); min-height: 18px; }
 .msg.err { color: var(--err); }
