@@ -189,3 +189,47 @@ async def test_the_player_restart_clears_the_same_flag(testgame, tmp_path):
     await asyncio.sleep(0.2)
     assert session.state.game_over is False
     assert session.state.room, "the new game is running"
+
+
+async def test_the_model_can_add_and_drop_items_without_resending_the_page(testgame, tmp_path):
+    import json as _json
+
+    from ifagent.providers.base import Provider
+    from ifagent.session import Session as S
+
+    class P(Provider):
+        def __init__(self, cfg, replies):
+            super().__init__(cfg)
+            self.replies = list(replies)
+            self.observations = []
+
+        async def step(self, observation, system_note=None):
+            from ifagent.providers import Acted, Failed, Thinking
+            from ifagent.providers.protocol import action_from_json
+            self.observations.append(observation)
+            if not self.replies:
+                yield Failed("done", fatal=True)
+                return
+            yield Thinking("…\n")
+            action, _ = action_from_json(self.replies.pop(0))
+            yield Acted(action)
+
+    backend = open_game(testgame, "jericho")
+    replies = [
+        _json.dumps({"thought": "remember", "action": "command", "command": "look", "intent": "x",
+                     "notebookAdd": ["brass key in the shed", "well kills you"]}),
+        _json.dumps({"thought": "one more", "action": "command", "command": "look", "intent": "x",
+                     "notebookAdd": ["shed is north"]}),
+        _json.dumps({"thought": "solved", "action": "command", "command": "look", "intent": "x",
+                     "notebookDrop": ["2"]}),
+        _json.dumps({"thought": "no such line", "action": "command", "command": "look", "intent": "x",
+                     "notebookDrop": ["elephant"]}),
+    ]
+    provider = P(resolve_model("sonnet"), replies)
+    session = S(backend, provider, SessionConfig(log_dir=str(tmp_path), max_moves=4, cooldown=0), "testgame")
+    session.subscribe(lambda e: None)
+    await session.run()
+
+    assert session.state.notebook == ["brass key in the shed", "shed is north"], \
+        "adds append and the drop removed only item 2"
+    assert any("Nothing in the notebook matched" in w for w in session._warnings), session._warnings

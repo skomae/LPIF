@@ -309,9 +309,24 @@ class Session:
                     f"Your notebook holds {len(kept)} items; {len(dropped)} more were dropped. "
                     f"It is a list of {NOTEBOOK_MAX} short lines, not a log — keep the ones that "
                     f"still matter and drop what you have used.")
+        else:
+            # Add and drop without re-sending the page, so a one-item change cannot lose the rest.
+            if action.notebook_drop:
+                _, unmatched = self.state.notebook_drop(action.notebook_drop)
+                if unmatched:
+                    self._warnings.append(
+                        f"Nothing in the notebook matched {', '.join(map(str, unmatched))} — items "
+                        f"are numbered as shown in the NOTEBOOK block, or name a word from the line.")
+            if action.notebook_add:
+                _, refused = self.state.notebook_add(action.notebook_add)
+                if refused:
+                    self._warnings.append(
+                        f"The notebook is full ({NOTEBOOK_MAX} items), so these were not written: "
+                        + "; ".join(refused) + ". Drop one you have finished with, then add.")
         if action.subgoal is not None:
             self.state.subgoal = action.subgoal
-        if action.notes is not None or action.subgoal is not None or action.notebook is not None:
+        if (action.notes is not None or action.subgoal is not None or action.notebook is not None
+                or action.notebook_add or action.notebook_drop):
             self.emit(StateChanged(self.state))
 
         if self.mode == "step":

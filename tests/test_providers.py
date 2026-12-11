@@ -271,3 +271,16 @@ def test_no_notebook_means_leave_it_alone():
 
     a = action_from_tool("game_command", {"command": "n", "intent": "go"})
     assert a.notebook is None, "None must mean 'unchanged', not 'wipe it'"
+
+
+def test_add_drop_and_replace_all_parse():
+    from ifagent.providers.protocol import action_from_tool
+
+    a = action_from_tool("game_command", {"command": "n", "intent": "go",
+                                          "notebook": ["one"], "notebookAdd": ["two"],
+                                          "notebookDrop": ["3", "well"]})
+    assert a.notebook == ["one"] and a.notebook_add == ["two"] and a.notebook_drop == [3, "well"]
+
+    txt, _ = action_from_text("THOUGHT: t\nNOTEBOOK-ADD: one | two\nNOTEBOOK-DROP: 4 | well\n"
+                              "INTENT: i\nCOMMAND: n")
+    assert txt.notebook_add == ["one", "two"] and txt.notebook_drop == [4, "well"]

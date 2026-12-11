@@ -241,11 +241,9 @@ class GameState:
         """
         kept, dropped = [], []
         for raw in items or []:
-            item = " ".join(str(raw).split())
+            item = _clean_item(raw)
             if not item:
                 continue
-            if len(item) > NOTEBOOK_ITEM:
-                item = item[: NOTEBOOK_ITEM - 1].rstrip() + "…"
             if item in kept:
                 continue                      # the same reminder twice helps nobody
             if len(kept) >= NOTEBOOK_MAX:
@@ -254,6 +252,52 @@ class GameState:
             kept.append(item)
         self.notebook = kept
         return kept, dropped
+
+    def notebook_add(self, items: list[str]) -> tuple[list[str], list[str]]:
+        """Append items without re-sending the page. Returns (added, refused).
+
+        Refusing when full, rather than evicting the oldest, is deliberate: the oldest line is
+        usually the reason the agent bothered to write any of them, and silently losing it to a
+        fresh trivial note is how a notebook becomes untrustworthy.
+        """
+        added, refused = [], []
+        for raw in items or []:
+            item = _clean_item(raw)
+            if not item or item in self.notebook or item in added:
+                continue
+            if len(self.notebook) + len(added) >= NOTEBOOK_MAX:
+                refused.append(item)
+                continue
+            added.append(item)
+        self.notebook.extend(added)
+        return added, refused
+
+    def notebook_drop(self, refs: list[int | str]) -> tuple[list[str], list[int | str]]:
+        """Remove items by their 1-based number in STATE, or by a word from the line.
+
+        Returns (removed, unmatched). Referencing an item the way it is displayed is what makes
+        "drop 2" safe: the numbers come straight from the rendered block.
+        """
+        removed, unmatched = [], []
+        for ref in refs or []:
+            index = None
+            if isinstance(ref, int):
+                index = ref - 1
+            elif isinstance(ref, str) and ref.strip().isdigit():
+                index = int(ref.strip()) - 1
+            if index is not None:
+                if 0 <= index < len(self.notebook):
+                    removed.append(self.notebook.pop(index))
+                else:
+                    unmatched.append(ref)
+                continue
+            needle = str(ref).strip().lower()
+            hit = next((i for i, item in enumerate(self.notebook) if needle and needle in item.lower()), None)
+            if hit is None:
+                unmatched.append(ref)
+            else:
+                removed.append(self.notebook.pop(hit))
+        return removed, unmatched
 
     def render_notes(self, limit: int = NOTES_LIMIT) -> str:
         """The model's own memory, kept to a size that cannot crowd out the game itself.
@@ -281,6 +325,14 @@ _INVALID = re.compile(
 
 def _looks_invalid(text: str) -> bool:
     return bool(_INVALID.search(text[:300]))
+
+
+def _clean_item(raw: object) -> str:
+    """One notebook line: whitespace collapsed, truncated, never empty."""
+    item = " ".join(str(raw).split())
+    if len(item) > NOTEBOOK_ITEM:
+        item = item[: NOTEBOOK_ITEM - 1].rstrip() + "…"
+    return item
 
 
 # Public name: the session needs the same judgement when it decides whether to tell the model that
