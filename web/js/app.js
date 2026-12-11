@@ -473,6 +473,20 @@ function startAgent(introText) {
       addEntry('info', escapeHtml(`Run finished — ${summary.finish}`), true);
       $('turnBadge').textContent = '';
       $('cooldownPill').hidden = true;
+      // The move limit is not the game ending, and it is no reason to throw the run away. The
+      // session is still loaded and its memory is intact, so one tap buys another budget.
+      if (String(summary.finish || '').startsWith('move limit') && agent) {
+        const el = addEntry('good',
+          'The move limit stopped it, not the game. Nothing is lost — same game, same map, same notes. ', true);
+        const more = document.createElement('button');
+        more.className = 'mini';
+        more.textContent = `play another ${agent.moveStep} moves`;
+        more.addEventListener('click', () => {
+          more.disabled = true;
+          if (agent) agent.extendMoves(agent.moveStep);
+        });
+        el.append(more);
+      }
     },
   }});
 

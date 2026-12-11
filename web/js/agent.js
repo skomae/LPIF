@@ -263,6 +263,12 @@ export class Agent {
     this.playerMoves = 0;
     this.deaths = 0;
 
+    // The move budget. It is the Max moves setting, but a run that reaches it is not over: the
+    // player may grant another budget of the same size and the same game carries on (see
+    // extendMoves). Kept apart from settings so one grant never rewrites what was configured.
+    this.moveBudget = Math.max(1, Number(settings.maxMoves) || 200);
+    this.moveStep = this.moveBudget;
+
     // Earned saves, same rules as the terminal app: one token at the start, three at most, a
     // token per point scored and per five new rooms. Restoring is free. The terminal's
     // --saves off|earned|unlimited exists here too.
@@ -354,6 +360,20 @@ export class Agent {
 
   kick() { if (this.wake) this.wake(); }
 
+  /**
+   * Grant another budget after the move limit. Not a restart: the game, the map, the notes, the
+   * notebook, the slots and the transcript all carry on from where the run stopped.
+   */
+  extendMoves(moves) {
+    if (this.running) return this.moveBudget;
+    const step = Math.max(1, Number(moves) || this.moveStep);
+    this.moveBudget += step;
+    this.finishReason = null;
+    this.h.onInfo?.({ level: 'good', text: `Move limit raised to ${this.moveBudget} — ${step} more moves to play.` });
+    this.run();
+    return this.moveBudget;
+  }
+
   // ---------------------------------------------------------------- state
   stateView() {
     return {
@@ -361,6 +381,7 @@ export class Agent {
       inventory: [...this.inventory], inventoryStale: this.inventoryStale,
       rooms: [...this.rooms], score: this.score, moves: this.moves,
       turns: this.turns, agentMoves: this.agentMoves, playerMoves: this.playerMoves,
+      moveBudget: this.moveBudget,
       saves: { ...this.saves }, savesMode: this.savesMode, slots: this.game.slotList(), digest: this.digest.toJSON(),
       gameEnded: this.gameEnded, endings: this.endings.map((e) => ({ ...e })),
       endingsMode: this.endingsMode,
@@ -462,8 +483,8 @@ export class Agent {
           this.wake = null;
           continue;
         }
-        if ((this.agentMoves >= (this.settings.maxMoves || 200))) {
-          this.finishReason = `move limit (${this.settings.maxMoves})`;
+        if (this.agentMoves >= this.moveBudget) {
+          this.finishReason = `move limit (${this.moveBudget})`;
           break;
         }
         await this.agentTurn();
@@ -483,7 +504,7 @@ export class Agent {
       game: this.gameName, finish: this.finishReason || 'stopped',
       score: this.score, max: this.maxScore, rooms: this.rooms.length,
       agentMoves: this.agentMoves, playerMoves: this.playerMoves, turns: this.turns,
-      modelCalls: this.usage.calls, tokensIn: this.usage.in, tokensOut: this.usage.out,
+      moveBudget: this.moveBudget, modelCalls: this.usage.calls, tokensIn: this.usage.in, tokensOut: this.usage.out,
       protocolFailures: this.protocolFailures,
       seconds: Math.round((Date.now() - this.startedAt) / 1000),
     };

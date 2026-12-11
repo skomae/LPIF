@@ -50,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-m", "--model", help="model preset or SERVER:MODEL (default from models.toml: sonnet)")
     p.add_argument("--mode", choices=MODES, default="auto", help="start in this mode")
     p.add_argument("--headless", action="store_true", help="print to stdout instead of the terminal UI")
-    p.add_argument("--max-moves", type=int, default=400)
+    p.add_argument("--max-moves", type=int, default=400,
+                   help="moves before the run pauses for another budget (:more); --headless stops there")
     p.add_argument("--delay", type=float, default=0.0, help="seconds between moves in auto mode")
     p.add_argument("--cooldown", type=float, default=0.0,
                    help="minimum seconds between agent actions, in every mode (0 = off)")
@@ -117,6 +118,9 @@ def _build(a: argparse.Namespace):
     provider = make_provider(cfg)
     hunt = getattr(a, "endings", "single") == "all"
     scfg = SessionConfig(goal=a.goal, mode=a.mode, max_moves=a.max_moves, max_cost=a.budget, save_mode=a.saves,
+                         # A person watching can buy another budget; --headless and bench cannot, and
+                         # their runs must stay comparable, so they stop at the limit as before.
+                         extend_moves=not getattr(a, "headless", False),
                          delay=a.delay, cooldown=a.cooldown, valid_actions=a.valid_actions,
                          stop_when_won=not hunt, collect_endings=hunt,
                          log_dir=None if a.no_log else a.log_dir)
