@@ -581,7 +581,7 @@ class Session:
             self._pending_text.append(f"[ifagent] Could not restore: {why}")
             self.emit(Info(f"Restore failed: {why}", "warn"))
             return
-        self.state.restore_from(st)
+        self.state.restore_from(st, keep_memory=self.state.turns > 0)
         self.state.restores += 1
         self.saves.restores_made += 1
         self.log.write("restore", slot=slot)

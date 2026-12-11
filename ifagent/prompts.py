@@ -36,6 +36,9 @@ still have.
   Prefer add/drop for a single change: they cannot lose the lines you did not mention. Replacing
   the list means copying forward everything you still want. When it is full the new line is
   refused rather than overwriting an old one, so drop what you have finished with first.
+Both are yours, not the game's: restoring a save or restarting the game keeps your notes and your
+notebook. Only the world rewinds. So write freely — going back to an old save arrives with
+everything you learned the first time, which is usually the reason to go back at all.
 Both are re-sent every turn, so they cost context. Concrete and short beats long and vague.
 
 # How to play well

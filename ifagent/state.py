@@ -183,16 +183,21 @@ class GameState:
             "game_over": self.game_over,
         }
 
-    def restore_from(self, snap: dict) -> None:
+    def restore_from(self, snap: dict, keep_memory: bool = False) -> None:
         self.score = snap.get("score", self.score)
         self.moves = snap.get("moves", self.moves)
         self.room = snap.get("room", self.room)
         self.inventory = list(snap.get("inventory") or [])
         self.inventory_from_game = bool(snap.get("inventory_from_game", False))
-        self.notes = snap.get("notes", self.notes)
-        self.subgoal = snap.get("subgoal", self.subgoal)
-        if "notebook" in snap:
-            self.set_notebook(list(snap.get("notebook") or []))
+        # Memory — notes, subgoal, notebook — is the player's, not the game's. A restore rewinds
+        # the world; it must not unlearn what the agent worked out since, or every restore costs it
+        # the very knowledge that made the replay worth doing. A *fresh* session restoring a save
+        # does adopt the saved memory: it has none of its own yet.
+        if not keep_memory:
+            self.notes = snap.get("notes", self.notes)
+            self.subgoal = snap.get("subgoal", self.subgoal)
+            if "notebook" in snap:
+                self.set_notebook(list(snap.get("notebook") or []))
         self.won = bool(snap.get("won", False))
         # A slot taken at the end-of-game prompt restores to that prompt. Saying so is the
         # difference between "you are back in the game" and a session that cannot move.
