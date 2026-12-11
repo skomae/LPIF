@@ -92,6 +92,20 @@ class AutoMap:
         return "\n".join(lines)
 
 
+def _same_thing(typed: str, name: str) -> bool:
+    """Whether the words the player typed can mean the thing the table calls `name`."""
+    a, b = vocab.normalise(typed), vocab.normalise(name)
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return bool(re.search(rf"\b{re.escape(a)}\b", b) or re.search(rf"\b{re.escape(b)}\b", a))
+
+
+# What counts as having looked at something. "look" alone is not a target: it re-reads the room.
+_EXAMINE = re.compile(r"^(?:examine|x|read|open|search|inspect|look\s+at|look\s+in|smell|listen\s+to)"
+                      r"\s+(.+)$", re.I)
+
 _MAX_SCORE = re.compile(r"out of (?:a possible|a maximum of|a total of)\s+(\d+)", re.I)
 
 # Notes are the model's long-term memory and are re-sent every turn; this is the point past
@@ -135,6 +149,9 @@ class GameState:
     inventory_from_game: bool = False  # True when the interpreter told us, not parsed from text
     inventory_stale: bool = False      # a command may have changed it and we could not tell
     objects_here: list[str] = field(default_factory=list)
+    # Per room, the names that have actually been examined. The interpreter's table says what is in
+    # the room; this says what has been read, which is the difference the agent kept missing.
+    examined: dict[str, set[str]] = field(default_factory=dict)
     object_aliases: dict[str, str] = field(default_factory=dict)   # table name -> the game's words
     valid_actions: list[str] = field(default_factory=list)
     last_output: str = ""
@@ -159,6 +176,7 @@ class GameState:
 
         if command is not None:
             self.commands.append(command)
+            self.note_examined(command, room)
             if _looks_invalid(result.text):
                 self.invalid_commands += 1
         self.last_output = result.text
@@ -413,9 +431,50 @@ class GameState:
             lines = "\n".join(f" {i}. {item}" for i, item in enumerate(self.notebook, 1))
             parts.append(f"NOTEBOOK ({len(self.notebook)}/{NOTEBOOK_MAX}, numbered — rewrite the "
                          f"list to change it):\n" + lines)
+        # The count of what has not been examined is a fact about this room, from the interpreter's
+        # own table — not an instruction. Naming the things is what turns "explore" into a move.
+        unseen = self.unexamined_here()
+        if unseen:
+            extra = len(self.unexamined_here(limit=99)) - len(unseen)
+            listed = ", ".join(unseen) + (f" (+{extra} more)" if extra > 0 else "")
+            parts.append(f"NOT LOOKED AT HERE: {listed}  (in this room; you have not examined them)")
         if self.commands:
             parts.append("LAST COMMANDS: " + " | ".join(self.commands[-8:]))
         return "\n".join(parts)
+
+    def note_examined(self, command: str | None, room: str | None = None) -> None:
+        """Remember that this room's thing was actually looked at, by any of the words for it."""
+        if not command:
+            return
+        m = _EXAMINE.match(command.strip())
+        if not m:
+            return
+        target = m.group(1).strip().rstrip(".")
+        names = {vocab.normalise(target)}
+        for table_name in self.objects_here:
+            if not vocab.presentable(table_name):
+                continue
+            # "examine key" must count as looking at the brass key: players name part of a thing,
+            # and a similarity score punishes the short word ("key" vs "brass key" scores 0.5).
+            shown = self.display_name(table_name)
+            if _same_thing(target, shown) or _same_thing(target, table_name):
+                names.add(vocab.normalise(table_name))
+                names.add(vocab.normalise(shown))
+        self.examined.setdefault(room or self.room or "", set()).update(names)
+
+    def unexamined_here(self, limit: int = 3) -> list[str]:
+        """What the game says is in this room that has not been looked at, in the game's words."""
+        done = self.examined.get(self.room or "", set())
+        out: list[str] = []
+        for table_name in self.objects_here:
+            if not vocab.presentable(table_name):
+                continue
+            shown = self.display_name(table_name)
+            if vocab.normalise(table_name) in done or vocab.normalise(shown) in done:
+                continue
+            if shown not in out:
+                out.append(shown)
+        return out[:limit]
 
     def display_name(self, name: str) -> str:
         """The game's own words for a table name, when we have found them; else the name itself.
