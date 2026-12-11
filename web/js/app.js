@@ -820,8 +820,20 @@ function boot() {
 
   // The model list. A <datalist> is accepted and then never shown on Firefox for Android, which left
   // a phone with no way to pick from a provider's list at all — so this is a real, scrollable list.
-  $('modelInput').addEventListener('focus', () => {
-    if (modelChoices.length) renderModelMenu({});
+  // Opening the menu by hand means "show me the models": if the box already holds a model id, the
+  // whole list comes up with the cursor on it rather than the single item that matches it. A partial
+  // query typed by hand still filters — that is the bot typing, not the person browsing.
+  const openModelMenu = () => {
+    if (!modelChoices.length) return;
+    const exact = modelChoices.indexOf($('modelInput').value.trim());
+    modelCursor = exact;
+    renderModelMenu(exact >= 0 ? { all: true, reveal: true } : {});
+  };
+  $('modelInput').addEventListener('focus', openModelMenu);
+  // Focus alone is not enough on a phone: tapping the field you are already in fires no focus event,
+  // so a list closed by picking one could not be reopened without blurring first.
+  $('modelInput').addEventListener('click', () => {
+    if ($('modelMenu').hidden) openModelMenu();
   });
   $('modelInput').addEventListener('input', () => {
     modelCursor = -1;
