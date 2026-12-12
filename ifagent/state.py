@@ -21,6 +21,10 @@ OPPOSITE = {
     "northeast": "southwest", "southwest": "northeast", "northwest": "southeast",
     "southeast": "northwest", "up": "down", "down": "up", "in": "out", "out": "in",
 }
+# A back-edge we inferred but never walked; the room name carries this marker until it is walked.
+INFERRED = " (?)"
+TRAIL_MAX = 12            # rooms of walk history kept
+TRAIL_SHOWN = 6           # and the last few shown on the map's first line
 
 
 def direction_of(command: str) -> str | None:
@@ -43,6 +47,9 @@ class AutoMap:
     # cells, "the twisty little passages, all alike" — the name cannot tell them apart, and dropping
     # these edges (as this did) told the model the room had no exits at all.
     loops: dict[str, set[str]] = field(default_factory=dict)
+    # The rooms actually walked through, newest last. The map says what connects to what; this says
+    # how the agent got here, which is what it needs to walk back.
+    trail: list[str] = field(default_factory=list)
 
     def visit(self, room: str | None) -> bool:
         """Record a room; return True if it is new."""
@@ -54,42 +61,87 @@ class AutoMap:
 
     def link(self, src: str | None, command: str, dst: str | None) -> None:
         d = direction_of(command)
-        if not src or d is None:
+        if not src or d is None or not dst:
             return
+        self._walked(src, dst)
         if src == dst:
             # Walked a direction and the room has the same name: a ring, or a maze of like-named
             # cells. Remember which ways, so the model knows walking round is not progress.
             self.visit(src)
             self.loops.setdefault(src, set()).add(d)
             return
-        if not dst:
-            return
         self.visit(src)
         self.visit(dst)
         self.rooms[src][d] = dst
+        # A direction that once came back to the same room and now leads somewhere is an exit, not
+        # a ring: the map said both ("out→Roadside; ↻ out") after the player got the door open.
+        if self.loops.get(src):
+            self.loops[src].discard(d)
+            if not self.loops[src]:
+                del self.loops[src]
         back = OPPOSITE.get(d)
         if back and back not in self.rooms[dst]:
-            self.rooms[dst][back] = src + " (?)"   # likely, not yet walked
+            self.rooms[dst][back] = src + INFERRED   # likely, not yet walked
 
-    def render(self, highlight: str | None = None, limit: int = 40) -> str:
-        lines = []
-        for room in self.order[-limit:]:
-            exits = self.rooms[room]
-            ex = ", ".join(f"{d}→{r}" for d, r in sorted(exits.items()))
-            loop = self.loops.get(room)
-            if loop:
-                # A maze can loop in every direction at once; listing eight letters costs a line of
-                # the agent's context to say "it all looks the same" — so say that instead.
-                shown = ", ".join(sorted(loop)) if len(loop) < 4 else f"most directions ({len(loop)})"
-                ex += ("; " if ex else "") + "↻ " + shown
-            mark = "* " if room == highlight else "  "
-            lines.append(f"{mark}{room}: {ex or 'no exits walked yet'}")
-        if len(self.order) > limit:
-            lines.insert(0, f"  ({len(self.order) - limit} earlier rooms not shown)")
+    def _walked(self, src: str, dst: str) -> None:
+        if not self.trail:
+            self.trail.append(src)
+        if self.trail[-1] != dst:
+            self.trail.append(dst)
+        del self.trail[:-TRAIL_MAX]
+
+    def render(self, highlight: str | None = None, limit: int = 14) -> str:
+        """One line per room, capped so a big map cannot crowd out the game itself.
+
+        The room you are in comes first and spells its exits out in full ("north → Hall"), because
+        that is the line the next command is typed from; every other room keeps the short letters.
+        The rest are listed newest first, so the cap drops the places least likely to matter.
+        """
+        if not self.order:
+            return ""
+        here = highlight if highlight in self.rooms else None
+        lines: list[str] = []
+        if len(self.trail) > 1:
+            recent = self.trail[-TRAIL_SHOWN:]
+            cut = " …" if len(self.trail) > len(recent) else ""
+            lines.append("  walked: " + " → ".join(recent) + cut)
+        ordered = ([here] if here else []) + [r for r in reversed(self.order) if r != here]
+        for room in ordered[:limit]:
+            lines.append(self._room_line(room, here))
+        missing = len(self.order) - min(len(ordered), limit)
+        if missing > 0:
+            lines.append(f"  (+{missing} earlier rooms)")
+        legend = []
+        if any(dest.endswith(INFERRED) for exits in self.rooms.values() for dest in exits.values()):
+            legend.append("→Room? = the likely way back, not walked")
         if self.loops:
-            lines.append("  (↻ = went that way and came back to the same room name: a maze or a ring,"
-                         " not a dead end)")
+            legend.append("↻ = walked that way and came back to the same room name: a maze or a ring,"
+                          " not a dead end")
+        if legend:
+            lines.append("  (" + "; ".join(legend) + ")")
         return "\n".join(lines)
+
+    def _room_line(self, room: str, here: str | None) -> str:
+        spelled = room == here
+        exits = []
+        for d, dest in sorted(self.rooms[room].items()):
+            arrow = " → " if spelled else "→"
+            name = DIRECTIONS.get(d, d) if spelled else d
+            if dest.endswith(INFERRED):
+                exits.append(f"{name}{arrow}{dest[:-len(INFERRED)]}?")
+            else:
+                exits.append(f"{name}{arrow}{dest}")
+        bits = []
+        if exits:
+            bits.append(", ".join(exits))
+        # Older saves kept a direction as both an exit and a ring; the walked exit wins.
+        loop = self.loops.get(room, set()) - set(self.rooms[room])
+        if loop:
+            # A maze can loop in every direction at once; listing eight letters costs a line of
+            # the agent's context to say "it all looks the same" — so say that instead.
+            shown = ", ".join(sorted(loop)) if len(loop) < 4 else f"most directions ({len(loop)})"
+            bits.append("↻ " + shown)
+        return ("* " if spelled else "  ") + f"{room}: " + ("; ".join(bits) or "no exits walked yet")
 
 
 def _same_thing(typed: str, name: str) -> bool:
@@ -113,6 +165,12 @@ _MAX_SCORE = re.compile(r"out of (?:a possible|a maximum of|a total of)\s+(\d+)"
 NOTES_LIMIT = 2600        # the freeform journal: enough for a page of thinking
 NOTEBOOK_MAX = 8          # short items, not prose — a human's margin notes
 NOTEBOOK_ITEM = 120       # characters per item
+
+# The digest: one short line per turn for the turns whose raw text has dropped out of the window.
+# Bounded, because it is re-sent every turn and the game's own text is what should cost context.
+DIGEST_LINES = 30         # turn lines kept; older ones fold into one span line
+DIGEST_LINE_CHARS = 110   # per line, so one long command cannot eat a whole turn's budget
+DIGEST_CHARS = 2400       # and a total: about 800 tokens, whichever cap bites first
 _INV_CMDS = {"i", "inv", "inventory", "take inventory"}
 _INV_LINE = re.compile(r"^\s*(?:an?|the|some|\d+)\s+.+", re.I)
 
@@ -126,6 +184,23 @@ class Ending:
     room: str | None = None
     score: int | None = None
     key: str = ""
+
+
+@dataclass
+class TurnLine:
+    """One turn in the digest: turn number, command, room, what changed — or a fold of several.
+
+    A fold is a turn line with no text: it stands for a span of older turns whose detail was
+    dropped, keeping the only part worth context — how much happened, and when.
+    """
+    first: int
+    last: int = 0            # 0 means this line covers exactly `first`
+    text: str = ""           # "" means a folded span
+    new_rooms: int = 0       # counted so a fold can be folded again without parsing its text
+
+    @property
+    def end(self) -> int:
+        return self.last or self.first
 
 
 @dataclass
@@ -156,6 +231,10 @@ class GameState:
     valid_actions: list[str] = field(default_factory=list)
     last_output: str = ""
     automap: AutoMap = field(default_factory=AutoMap)
+    # One line per turn, for turns that have aged out of the raw window: what was typed, where it
+    # landed, what changed. Kept here (not in the provider) so a save carries it like the map.
+    digest: list[TurnLine] = field(default_factory=list)
+    digest_cap: int = DIGEST_LINES          # configurable ceiling; not part of a save
     endings: list[Ending] = field(default_factory=list)
     _ending_keys: set[str] = field(default_factory=set)
     deaths: int = 0
@@ -337,6 +416,74 @@ class GameState:
         self.inventory, self.inventory_from_game = [], False
         self.inventory_stale = False
 
+    # ------------------------------------------------------------------ digest
+    def note_turn(self, turn: int, command: str | None, room: str | None, changes: dict,
+                  gained: list[str] | None = None, lost: list[str] | None = None,
+                  by: str = "agent") -> None:
+        """Keep one compact line for this turn: what was typed, where it landed, what changed.
+
+        This is what replaces a turn's raw text once it leaves the window, so it is built from the
+        facts STATE is built from — not from the game's prose, which is the thing being dropped.
+        Deterministic and free: no second model call to summarise.
+        """
+        marks: list[str] = []
+        if changes.get("new_room"):
+            marks.append("new room")
+        if changes.get("score_delta"):
+            delta = changes["score_delta"]
+            marks.append(f"{'+' if delta > 0 else ''}{delta} → {self.score}")
+        if gained:
+            marks.append("got " + ", ".join(gained))
+        if lost:
+            marks.append("lost " + ", ".join(lost))
+        if changes.get("died"):
+            marks.append("DIED")
+        if changes.get("won"):
+            marks.append("WON")
+        elif changes.get("game_over"):
+            marks.append("game over")
+        typed = " ".join((command or "(nothing typed)").split())
+        typed = typed[:44] + ("…" if len(typed) > 44 else "")
+        line = f"T{turn} {typed}" + (f" → {room}" if room else "")
+        if by == "player":
+            line += " [player]"
+        if marks:
+            line += " (" + "; ".join(marks) + ")"
+        self.digest.append(TurnLine(turn, turn, line[:DIGEST_LINE_CHARS],
+                                    1 if changes.get("new_room") else 0))
+        self._digest_trim()
+
+    def _digest_trim(self, cap: int | None = None) -> None:
+        """Fold the oldest turns into one span line, so the digest has a ceiling, not a slope.
+
+        Sixteen turns of walking round a maze cost sixteen lines to say "no progress"; folding the
+        oldest of them into one line keeps the shape of the history (how much happened, before
+        what) for the price of a line. Two caps, because either one alone leaks: a line count says
+        nothing about a page of long commands, and a character count says nothing about width.
+        """
+        cap = max(4, int(cap or self.digest_cap or DIGEST_LINES))
+        while len(self.digest) > cap or self._digest_chars() > DIGEST_CHARS:
+            over = max(0, len(self.digest) - cap)
+            chunk = self.digest[:max(2, over + 1)]
+            self.digest[:len(chunk)] = [TurnLine(chunk[0].first, chunk[-1].end, "",
+                                                 sum(c.new_rooms for c in chunk))]
+
+    def _digest_chars(self) -> int:
+        return sum(len(e.text) if e.text else 48 for e in self.digest)
+
+    def digest_lines(self) -> list[tuple[int, str]]:
+        """(first turn, one rendered line) for everything the digest still covers, oldest first."""
+        out: list[tuple[int, str]] = []
+        for entry in self.digest:
+            if entry.text:
+                out.append((entry.first, "  " + entry.text))
+            else:
+                span = entry.end - entry.first + 1
+                rooms = f", {entry.new_rooms} new rooms" if entry.new_rooms else ""
+                out.append((entry.first, f"  T{entry.first}-T{entry.end}: {span} turns{rooms}"
+                                         " — detail dropped"))
+        return out
+
     def snapshot(self) -> dict:
         """Everything a save slot must carry. The interpreter holds the world; this holds
         what we inferred, so a restore does not resurrect the state we had after the save.
@@ -354,7 +501,12 @@ class GameState:
             # inherit what the last one mapped, rings included.
             "map": {"rooms": {r: dict(e) for r, e in self.automap.rooms.items()},
                     "order": list(self.automap.order),
+                    "trail": list(self.automap.trail),
                     "loops": {r: sorted(d) for r, d in self.automap.loops.items()}},
+            # So is the digest: it is what the conversation had already been told, and a new
+            # session picking this save up should not start with a blank history.
+            "digest": [dict(first=e.first, last=e.last, text=e.text, new_rooms=e.new_rooms)
+                       for e in self.digest],
             "endings": [dict(n=e.n, won=e.won, line=e.line, room=e.room, score=e.score, key=e.key)
                         for e in self.endings],
         }
@@ -382,7 +534,13 @@ class GameState:
                 self.automap = AutoMap(
                     rooms={r: dict(exits) for r, exits in (m.get("rooms") or {}).items()},
                     order=list(m.get("order") or []),
+                    trail=list(m.get("trail") or []),
                     loops={r: set(dirs) for r, dirs in (m.get("loops") or {}).items()})
+            if "digest" in snap:
+                self.digest = [TurnLine(first=int(d.get("first") or 0), last=int(d.get("last") or 0),
+                                        text=str(d.get("text") or ""),
+                                        new_rooms=int(d.get("new_rooms") or 0))
+                               for d in snap.get("digest") or []]
         self.won = bool(snap.get("won", False))
         # A slot taken at the end-of-game prompt restores to that prompt. Saying so is the
         # difference between "you are back in the game" and a session that cannot move.

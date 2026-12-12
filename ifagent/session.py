@@ -20,10 +20,14 @@ from .log import RunLog
 from .providers import Acted, Action, Failed, Notice, Provider, Text, Thinking, Usage
 from .saves import SaveBank
 from . import vocab
-from .state import NOTEBOOK_MAX, GameState, _object_of, looks_invalid
+from .state import DIGEST_LINES, NOTEBOOK_MAX, GameState, _object_of, looks_invalid
 
 MODES = ("auto", "step", "manual", "pause")
 _SAVE_CMD = re.compile(r"^(save|restore)\s+([abc])\b\s*(.*)$", re.I | re.S)
+
+# How long to wait before asking a server that is out of room (memory guard, 429, 503) again.
+# The same observation is re-sent, because a failed turn never advanced the game.
+SERVER_BACKOFF = (5.0, 15.0, 45.0)
 
 
 def parse_slot_command(cmd: str) -> tuple[str, str, str] | None:
@@ -122,6 +126,7 @@ class SessionConfig:
     cooldown: float = 0.0            # minimum seconds between agent actions, in any mode
     valid_actions: bool = False      # ask Jericho for valid actions each turn (slow, supported games only)
     stall_moves: int = 40            # nudge after this many moves without progress
+    server_retries: int = 4          # attempts per turn when the server is out of resources
     log_dir: str | None = "runs"
     stop_when_won: bool = True
     collect_endings: bool = False    # keep restarting after a win and hunt for other endings
@@ -141,6 +146,9 @@ class Session:
         self.cfg = cfg
         self.game_name = game_name
         self.state = GameState(game=game_name, goal=cfg.goal or prompts.DEFAULT_GOAL)
+        # The digest stands in for turns that have aged out of the window; it is capped by lines, so
+        # a long game refills context slowly instead of on a curve.
+        self.state.digest_cap = max(4, int(provider.cfg.extra.get("digest_lines", DIGEST_LINES)))
         self.saves = SaveBank(mode=cfg.save_mode)
         self.mode = cfg.mode
         self.listeners: list[Callable[[Any], None]] = []
@@ -390,28 +398,63 @@ class Session:
         self.state.turns += 1
         self.emit(TurnStarted(self.state.turns))
         self.log.write("observation", turn=self.state.turns, text=obs, system_note=note)
+        # A server that is out of its own resources (memory guard, OOM, rate limit, 503) has not
+        # judged the model or the game: the same observation goes back after a wait, the turn does
+        # not spend one of the three strikes, and the model is never told about the server's RAM.
+        attempts = max(1, self.cfg.server_retries)
         action: Action | None = None
         failed: Failed | None = None
         thinking: list[str] = []
         text: list[str] = []
-        async for ev in self.provider.step(obs, note):
-            if isinstance(ev, Thinking):
-                thinking.append(ev.text)
-                self.emit(AgentThinking(ev.text))
-            elif isinstance(ev, Text):
-                text.append(ev.text)
-                self.emit(AgentText(ev.text))
-            elif isinstance(ev, Usage):
-                self.emit(UsageUpdate(self.provider.stats))
-            elif isinstance(ev, Notice):
-                self.log.write("notice", text=ev.text)
-                self.emit(Info(ev.text, "warn"))
-            elif isinstance(ev, Acted):
-                action = ev.action
-            elif isinstance(ev, Failed):
-                failed = ev
-        self.log.write("agent", turn=self.state.turns, thinking="".join(thinking), text="".join(text),
-                       action=action.__dict__ if action else None, failed=failed.reason if failed else None)
+        attempt = 0
+        for attempt in range(1, attempts + 1):
+            action, failed = None, None
+            thinking, text = [], []
+            async for ev in self.provider.step(obs, note, digest=self.state.digest_lines(),
+                                               turn=self.state.turns):
+                if isinstance(ev, Thinking):
+                    thinking.append(ev.text)
+                    self.emit(AgentThinking(ev.text))
+                elif isinstance(ev, Text):
+                    text.append(ev.text)
+                    self.emit(AgentText(ev.text))
+                elif isinstance(ev, Usage):
+                    self.emit(UsageUpdate(self.provider.stats))
+                elif isinstance(ev, Notice):
+                    self.log.write("notice", text=ev.text)
+                    self.emit(Info(ev.text, "warn"))
+                elif isinstance(ev, Acted):
+                    action = ev.action
+                elif isinstance(ev, Failed):
+                    failed = ev
+            self.log.write("agent", turn=self.state.turns, attempt=attempt, thinking="".join(thinking),
+                           text="".join(text), action=action.__dict__ if action else None,
+                           failed=failed.reason if failed else None)
+            # What the request carried besides the observation: how many turns were still raw, and
+            # the summary that stood in for the rest. The one record that shows memory at work.
+            if getattr(self.provider, "sent_summary", ""):
+                self.log.write("memory", turn=self.state.turns, attempt=attempt,
+                               raw_turns=self.provider.raw_turns_sent,
+                               summary=self.provider.sent_summary)
+            if failed is None or failed.kind != "server_resource" or attempt >= attempts:
+                break
+            short = failed.short or f"{self.provider.cfg.server} error"
+            delay = SERVER_BACKOFF[min(attempt - 1, len(SERVER_BACKOFF) - 1)]
+            self.log.write("server_retry", attempt=attempt, delay=delay, short=short, reason=failed.reason)
+            self.emit(Info(f"{short} — the server is busy, retrying in {delay:g}s "
+                           f"(attempt {attempt + 1} of {attempts}).", "warn"))
+            await self._server_wait(delay)
+            if self._stop_reason is not None:      # the player gave up on the wait
+                return
+
+        if failed is not None and failed.kind == "server_resource":
+            # Out of attempts: a short, classified finish line. The whole message stays in the
+            # transcript (the 'agent' and 'server_failed' records) for whoever debugs it.
+            short = failed.short or f"{self.provider.cfg.server} error"
+            self.log.write("server_failed", attempts=attempt, short=short, reason=failed.reason)
+            self.emit(Info(f"{short} — stopped after {attempt} attempt(s).", "error"))
+            self._stop_reason = f"error: {short}"
+            return
 
         if failed or action is None:
             reason = failed.reason if failed else "no action"
@@ -572,6 +615,19 @@ class Session:
                 return
             await asyncio.sleep(min(0.25, remaining))
 
+    async def _server_wait(self, secs: float) -> None:
+        """Wait out a server's resource problem, but not through a player's stop.
+
+        Same shape as _cooldown: sleep in slices so `stop()` and the UI stay responsive during a
+        45-second wait.
+        """
+        end = time.monotonic() + max(0.0, secs)
+        while self._stop_reason is None:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
+
     async def _run_player_command(self, cmd: str) -> None:
         cmd = cmd.strip()
         if not cmd:
@@ -596,7 +652,13 @@ class Session:
         if modal_note:
             self._warnings.append(modal_note)
         facts = await asyncio.to_thread(self.backend.facts, self.cfg.valid_actions)
+        carried = list(self.state.inventory)      # before apply: the digest says what changed hands
         changes = self.state.apply(cmd, result, facts)
+        if cmd or label:
+            gained = [self.state.display_name(i) for i in self.state.inventory if i not in carried]
+            lost = [self.state.display_name(i) for i in carried if i not in self.state.inventory]
+            self.state.note_turn(max(1, self.state.turns), cmd or label, self.state.room, changes,
+                                 gained, lost, by)
         shown = cmd or label
         self.log.write("game", by=by, command=shown, text=result.text, room=self.state.room,
                        score=self.state.score, moves=self.state.moves)

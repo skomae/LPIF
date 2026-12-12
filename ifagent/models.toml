@@ -54,6 +54,10 @@ api_key_env = "OPENROUTER_API_KEY"
 # Per-model settings (all optional except server/model):
 #   protocol  = "auto" | "tools" | "json" | "text"   how the model sends its moves
 #   memory    = "window" | "full"                     how much history is sent each turn
+#   window_turns = 12                                 memory="window": how many turns stay raw
+#   digest    = true                                  memory="window": send a one-line summary of the
+#                                                     turns that aged out (false = drop them silently)
+#   digest_lines = 30                                 how many of those lines the summary keeps
 #   context   = tokens of context the model has
 #   effort    = "low" | "medium" | "high" | "xhigh" | "max"   (Claude only)
 #   think     = true/false                            (Ollama: ask reasoning models to think)

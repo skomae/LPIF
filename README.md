@@ -59,10 +59,18 @@ ifagent play games/zork1.z5 --goal "Get the lamp and map the whole house" --mode
 ifagent play games/zork1.z5 --headless --max-moves 100      # plain output, no UI
 ifagent play games/zork1.z5 --saves off --budget 2.00       # no saves; stop at $2
 ifagent play games/zork1.z5 --cooldown 3                    # never act more than once per 3s
+ifagent play games/zork1.z5 --server-retries 6              # more patience with a busy local server
 ```
 
 `--cooldown` is a floor on how fast the agent may act, applied in **every** mode, so it
 cannot run ahead of you; `--delay` only paces auto mode. The same setting is in the web app.
+
+When a server refuses a prompt because of its own resources — oMLX's prefill memory guard, a
+rate limit, a 503 — the turn is not lost and the model is not told about it: the same
+observation is re-sent after 5s, 15s and 45s (`--server-retries`, default 4 attempts). If it
+still refuses, the run stops with a one-line reason such as
+`error: omlx 400 memory guard (server RAM pressure)`; the server's own message stays in the
+transcript for debugging.
 
 There is also a browser version: **https://lpif.fr1.x0t.cc** — an installable PWA that runs
 the same games on a Z-machine interpreter in the page, with your own model key (see

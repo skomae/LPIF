@@ -459,3 +459,132 @@ def test_the_reminder_names_a_few_things_and_counts_the_rest():
     line = next(l for l in s.render().splitlines() if l.startswith("NOT LOOKED AT HERE"))
     assert "(+2 more)" in line, line
     assert line.count(",") == 2, line
+
+
+# ----------------------------------------------------------------- the digest: a log, not the state
+def test_an_aged_out_turn_becomes_one_line_of_command_room_and_change():
+    s = state_with_game([])
+    s.note_turn(3, "n", "Tool Shed", {"new_room": True, "score_delta": 0})
+    s.note_turn(4, "take key", "Tool Shed", {"score_delta": 1, "new_room": False},
+                gained=["brass key"])
+    lines = [text.strip() for _, text in s.digest_lines()]
+    assert lines[0] == "T3 n → Tool Shed (new room)", lines
+    assert "take key" in lines[1] and "+1 → 10" in lines[1] and "got brass key" in lines[1], lines
+
+
+def test_the_digest_reports_a_death_and_the_end_of_the_game():
+    s = state_with_game([])
+    s.note_turn(7, "jump", "Cliff", {"died": True, "game_over": True})
+    assert "DIED" in s.digest_lines()[0][1] and "game over" in s.digest_lines()[0][1]
+
+
+def test_a_players_own_command_is_marked_as_theirs():
+    s = state_with_game([])
+    s.note_turn(5, "look", "Hall", {}, by="player")
+    assert "[player]" in s.digest_lines()[0][1]
+
+
+def test_the_digest_is_capped_by_folding_the_oldest_turns_into_one_line():
+    s = state_with_game([])
+    s.digest_cap = 8
+    for turn in range(1, 41):
+        s.note_turn(turn, f"n{turn}", f"Room{turn}", {"new_room": True})
+    assert len(s.digest) <= 8, len(s.digest)
+    first, text = s.digest_lines()[0]
+    assert first == 1, "the fold still starts where the history starts"
+    assert "turns" in text and "detail dropped" in text, text
+    # what is left is the recent end, still spelled out
+    assert any(f"T40 n40" in line for _, line in s.digest_lines())
+
+
+def test_a_fold_counts_the_new_rooms_it_swallows():
+    s = state_with_game([])
+    s.digest_cap = 4
+    for turn in range(1, 7):
+        s.note_turn(turn, "n", f"Room{turn}", {"new_room": True})
+    folds = [e for e in s.digest if not e.text]
+    assert folds and folds[0].new_rooms >= 1
+    assert "new room" in s.digest_lines()[0][1], s.digest_lines()
+
+
+def test_the_digest_is_bounded_in_characters_as_well_as_lines():
+    s = state_with_game([])
+    s.digest_cap = 40
+    s.note_turn(1, "take " + "x" * 200, "Hall", {})
+    assert len(s.digest_lines()[0][1]) < 130, s.digest_lines()[0]
+
+
+def test_the_digest_survives_a_save_and_a_restore():
+    s = state_with_game([])
+    s.note_turn(2, "n", "Tool Shed", {"new_room": True})
+    snap = s.snapshot()
+    s.note_turn(3, "s", "Garden", {})
+    fresh = state_with_game([])
+    fresh.restore_from(snap)
+    assert [t for t, _ in fresh.digest_lines()] == [2]
+    # an in-session restore keeps the conversation it has already had: the log is not rewound
+    s.restore_from(snap, keep_memory=True)
+    assert [t for t, _ in s.digest_lines()] == [2, 3]
+
+
+# ----------------------------------------------------------------- the map: now, here, and how you got here
+def test_the_room_you_are_in_is_listed_first_with_its_exits_spelled_out():
+    s = state_with_game([])
+    s.automap.link("Garden", "north", "Tool Shed")
+    line = next(l for l in s.render().splitlines() if l.startswith("* Tool Shed"))
+    assert "south → Garden" in line, line
+
+
+def test_the_map_shows_the_trail_you_walked_to_get_here():
+    s = state_with_game([])
+    for cmd, src, dst in [("n", "Garden", "Hall"), ("e", "Hall", "Kitchen")]:
+        s.automap.link(src, cmd, dst)
+    assert "walked: Garden → Hall → Kitchen" in s.render()
+
+
+def test_a_forty_room_map_is_capped_and_says_what_it_left_out():
+    s = state_with_game([])
+    for i in range(40):
+        s.automap.link(f"Room{i}", "north", f"Room{i + 1}")
+    s.room = "Room40"
+    text = s.render()
+    map_lines = text.split("MAP", 1)[1].split("YOUR NOTES", 1)[0].strip().splitlines()
+    assert 10 <= len(map_lines) <= 18, map_lines
+    assert next(l for l in map_lines if l.startswith("* ")).startswith("* Room40"), map_lines
+    assert any("earlier rooms" in line for line in map_lines), map_lines
+
+
+def test_the_likely_way_back_is_marked_as_not_walked():
+    s = state_with_game([])
+    s.automap.visit("Garden")
+    s.automap.link("Garden", "north", "Tool Shed")
+    shed = next(l for l in s.render().splitlines() if "Tool Shed:" in l)
+    assert "Garden?" in shed and "→" in shed, shed   # the way back is inferred, not walked
+
+
+def test_the_trail_survives_a_save_like_the_rooms_do():
+    s = state_with_game([])
+    s.automap.link("Garden", "north", "Tool Shed")
+    fresh = state_with_game([])
+    fresh.restore_from(s.snapshot())
+    assert fresh.automap.trail == ["Garden", "Tool Shed"]
+
+
+def test_a_ring_that_later_really_leads_somewhere_is_not_reported_as_both():
+    """The real i-0 map said "out→Roadside; ↻ out" once the car door was open."""
+    s = state_with_game([])
+    s.room = "In your car"
+    s.automap.link("In your car", "out", "In your car")     # still buckled in: same room
+    assert s.automap.loops["In your car"] == {"out"}
+    s.automap.link("In your car", "out", "Roadside")        # door open: it is an exit now
+    line = next(l for l in s.render().splitlines() if l.startswith("* In your car"))
+    assert "Roadside" in line and "↻" not in line, line
+    assert "In your car" not in s.automap.loops
+
+
+def test_a_room_with_only_a_ring_still_reads_as_a_sentence():
+    s = state_with_game([])
+    s.room = "In your car"
+    s.automap.link("In your car", "out", "In your car")
+    line = next(l for l in s.render().splitlines() if l.startswith("* In your car"))
+    assert line == "* In your car: ↻ out", line

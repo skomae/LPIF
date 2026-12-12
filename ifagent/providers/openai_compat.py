@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator
 
 from .base import Usage
 from .chat import ChatProvider, Reply, ServerError, new_call_id
+from .errors import classify_error, short_reason
 from .protocol import JSON_SCHEMA, openai_tools
 
 
@@ -48,10 +49,13 @@ class OpenAICompatProvider(ChatProvider):
                 except json.JSONDecodeError:
                     msg = raw
                 low = msg.lower()
+                no_tools = protocol == "tools" and resp.status_code in (400, 422, 500) and "tool" in low
                 raise ServerError(
                     f"{cfg.server} error {resp.status_code}: {msg[:500]}", resp.status_code,
                     fatal=resp.status_code in (401, 403, 404) or "model" in low and "not found" in low,
-                    no_tools=protocol == "tools" and resp.status_code in (400, 422, 500) and "tool" in low,
+                    no_tools=no_tools,
+                    kind=classify_error(resp.status_code, msg, no_tools=no_tools),
+                    short=short_reason(cfg.server, resp.status_code, msg),
                 )
             async for line in resp.aiter_lines():
                 line = line.strip()
@@ -62,7 +66,9 @@ class OpenAICompatProvider(ChatProvider):
                     break
                 chunk = json.loads(data)
                 if chunk.get("error"):
-                    raise ServerError(f"{cfg.server} error: {chunk['error']}")
+                    err = str(chunk["error"])
+                    raise ServerError(f"{cfg.server} error: {err}", kind=classify_error(None, err),
+                                      short=short_reason(cfg.server, None, err))
                 if chunk.get("usage"):
                     u = chunk["usage"]
                     reply.usage = Usage(tokens_in=u.get("prompt_tokens", 0) or 0,

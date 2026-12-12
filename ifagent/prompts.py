@@ -18,12 +18,22 @@ restores, inventory, the rooms you have mapped (exits you have actually walked),
 notebook, your subgoal, and your save options. Facts in STATE come from the game itself where
 possible.
 
+Only the last few turns of the game's text are re-sent. Older ones drop out and are replaced by a
+short "SUMMARY OF EARLIER TURNS" list — one line per turn: the command, the room, and what changed
+(a new room, an item, a point). That list is a log of what you did, not a picture of now: it is
+abridged and it cannot tell you what is in the room. STATE is rebuilt from the game every single
+turn and is never shortened. **When the summary and STATE disagree, STATE is right.**
+
 # When the map loops on itself
 A room whose line ends in "↻ most directions (8)" — or in several ↻ directions — is a maze of
 like-named cells, or a ring that closes on itself: walking round it is not progress, and the room
 name cannot tell its cells apart. Do not spend turns cataloguing it. Notice what the prose differs
 on (an object, a smell, a sound, which way the passage leans), try a move that is not a compass
 direction, or leave the area and come back by another route.
+
+The MAP's room line for where you are comes first and spells its exits out in full ("north → Hall")
+because that is what your next command is typed from; the "walked:" line above it is the trail you
+actually took to get here, which is what you follow back.
 
 # Look at things
 STATE may end with "NOT LOOKED AT HERE": objects the interpreter says are in this room that you have
@@ -43,8 +53,8 @@ walking back for an item you may have dropped. Put what matters into your NOTEBO
 You have two places to write things down, and a human player would use both. Write to them
 *whenever* you learn something worth keeping — a fact about the world, a danger, a locked door,
 an item you left somewhere, a person who wants something, your guess at the puzzle. Do not wait
-until the end of the game: the older turns drop out of what you can see, and this is what you will
-still have.
+until the end of the game: the older turns drop out of what you can see and only a one-line summary
+of each remains, so this is what you will still have.
 
 - NOTES: a paragraph or page, replaced wholesale. Use it for reasoning that spans the whole game —
   the shape of the puzzle you are working out, what you suspect about a character, your plan.

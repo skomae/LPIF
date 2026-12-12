@@ -46,6 +46,8 @@ class Acted:
 class Failed:
     reason: str          # gave up on this step (refusal, repeated protocol failures, server error)
     fatal: bool = False  # True: stop the run (bad API key, model missing, server down)
+    kind: str = ""       # server_resource | protocol | auth | "" — see providers/errors.py
+    short: str = ""      # one-line form of reason, for a finish reason instead of a paragraph
 
 
 Event = Union[Thinking, Text, Usage, Notice, Acted, Failed]
@@ -85,17 +87,28 @@ class Provider(ABC):
         self.stats = ProviderStats(protocol=cfg.protocol)
         self.system = ""
         self.saves_enabled = True
+        # What the last request carried, for the run log: turns kept raw, and the summary that stood
+        # in for the ones that aged out. Providers that keep a full history leave them empty.
+        self.sent_summary = ""
+        self.raw_turns_sent = 0
 
     def start(self, system: str, saves_enabled: bool = True) -> None:
         self.system = system
         self.saves_enabled = saves_enabled
 
     @abstractmethod
-    def step(self, observation: str, system_note: str | None = None) -> AsyncIterator[Event]:
+    def step(self, observation: str, system_note: str | None = None,
+             digest: list[tuple[int, str]] | None = None,
+             turn: int | None = None) -> AsyncIterator[Event]:
         """Send the observation (game output + state + player messages); stream events.
 
         The stream ends with exactly one Acted or Failed. system_note is an operator-level
         message (goal change) that providers may send in a privileged channel.
+
+        `digest` is the session's log of earlier turns — (turn number, one line) — offered so a
+        provider that keeps only a window of history can send what it dropped. `turn` is the
+        session's turn number for this observation, so the provider knows where the window's edge
+        is. Both are optional: a provider that keeps the full conversation ignores them.
         """
 
     async def aclose(self) -> None:
