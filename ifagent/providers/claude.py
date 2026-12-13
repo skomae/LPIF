@@ -62,7 +62,11 @@ class ClaudeProvider(Provider):
         return kw
 
     # ------------------------------------------------------------------ step
-    async def step(self, observation: str, system_note: str | None = None) -> AsyncIterator[Event]:
+    async def step(self, observation: str, system_note: str | None = None,
+                   digest: list[tuple[int, str]] | None = None,
+                   turn: int | None = None) -> AsyncIterator[Event]:
+        # `digest` is the window-mode summary of aged-out turns and is not used here: memory is
+        # "full" for Claude, so nothing ages out — the vendor's own compaction edits the history.
         if self.pending_tool_id:
             content: list[dict[str, Any]] = [
                 {"type": "tool_result", "tool_use_id": self.pending_tool_id, "content": observation}]

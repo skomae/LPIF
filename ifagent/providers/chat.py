@@ -15,18 +15,28 @@ from ..config import ModelConfig
 from .base import Acted, Event, Failed, Notice, Provider, Text, Thinking, Usage
 from .protocol import (
     JSON_INSTRUCTIONS, TEXT_INSTRUCTIONS, ProtocolError, ThinkSplitter,
-    action_from_json, action_from_text, action_from_tool,
+    action_from_json, action_from_text, action_from_tool, strip_thinking,
 )
 
 PROTOCOL_ORDER = ["tools", "json", "text"]
 TOOLS_INSTRUCTIONS = "Act by calling exactly one tool per reply (usually game_command). Keep any text outside the tool call short."
 
+# What the model is told about turns that have dropped out of the window. The header says what the
+# block is *not*, because a model that mistakes the log for the state stops reading STATE.
+DIGEST_HEADER = ("SUMMARY OF EARLIER TURNS (their raw text has dropped out of this conversation; "
+                 "the STATE block in each observation is still complete and current):")
+# Room reserved for the summary block when the window's token budget is worked out. The digest is
+# capped by lines (state.DIGEST_LINES), so a fixed reserve is enough and keeps the window choice
+# independent of what the digest happens to hold this turn.
+DIGEST_RESERVE = 900
+
 
 class ServerError(Exception):
     def __init__(self, message: str, status: int | None = None, fatal: bool = False, no_tools: bool = False,
-                 no_think: bool = False):
+                 no_think: bool = False, kind: str = "", short: str = ""):
         super().__init__(message)
         self.status, self.fatal, self.no_tools, self.no_think = status, fatal, no_tools, no_think
+        self.kind, self.short = kind, short
 
 
 @dataclass
@@ -51,6 +61,10 @@ class ChatProvider(Provider):
         self.protocol = "tools" if cfg.protocol == "auto" else cfg.protocol
         self.stats.protocol = self.protocol
         self.units: list[list[dict[str, Any]]] = []   # one list of messages per step
+        # The turn number each unit belongs to, and the digest the session keeps for turns that have
+        # aged out: together they let the window boundary be found exactly, even after a retry.
+        self.unit_turns: list[int] = []
+        self.digest: list[tuple[int, str]] = []
         self.pending_call: dict[str, Any] | None = None
         self._consecutive_failures = 0
         self.think = cfg.think
@@ -71,23 +85,45 @@ class ChatProvider(Provider):
     def build_messages(self) -> list[dict[str, Any]]:
         system = {"role": "system", "content": self.system_prompt()}
         units = self.units
+        turns = self.unit_turns or list(range(len(units)))
         if self.cfg.memory == "window":
             budget = int(self.cfg.context * 0.75) - self._estimate_tokens([system]) - self.reply_tokens // 2
+            if self.digest and self.cfg.extra.get("digest", True):
+                budget -= DIGEST_RESERVE      # the summary block is not part of the window
             keep: list[list[dict]] = []
             used = 0
+            start = len(units)
             max_units = int(self.cfg.extra.get("window_turns", 12))
-            for unit in reversed(units):
-                cost = self._estimate_tokens(unit)
+            for i in reversed(range(len(units))):
+                cost = self._estimate_tokens(units[i])
                 if keep and (used + cost > budget or len(keep) >= max_units):
                     break
-                keep.append(unit)
+                keep.append(units[i])
                 used += cost
-            units = list(reversed(keep))
+                start = i
+            units = units[start:]
+            turns = turns[start:]
         msgs = [m for unit in units for m in unit]
         # A tool result whose call was trimmed away becomes a plain user message.
         if msgs and msgs[0]["role"] == "tool":
             msgs[0] = {"role": "user", "content": "Result of your previous action:\n" + msgs[0]["content"]}
-        return [system, *msgs]
+        digest = self._digest_message(turns[0]) if turns else None
+        self.sent_summary = digest["content"] if digest else ""
+        self.raw_turns_sent = len(units)
+        return [system, *([digest] if digest else []), *msgs]
+
+    def _digest_message(self, before_turn: int) -> dict[str, Any] | None:
+        """What the model still gets about turns older than the window: one line each, or a fold.
+
+        Nothing is sent while every turn is still raw, so the summary cannot restate what the model
+        can already read in full.
+        """
+        if self.cfg.memory != "window" or not self.cfg.extra.get("digest", True):
+            return None
+        lines = [text for turn, text in self.digest if turn < before_turn]
+        if not lines:
+            return None
+        return {"role": "user", "content": DIGEST_HEADER + "\n" + "\n".join(lines)}
 
     def _downgrade(self, why: str) -> str | None:
         if self.cfg.protocol != "auto":
@@ -126,7 +162,11 @@ class ChatProvider(Provider):
     def _tool_result_message(self, call: dict[str, Any], content: str) -> dict[str, Any]: ...
 
     # ------------------------------------------------------------------ step
-    async def step(self, observation: str, system_note: str | None = None) -> AsyncIterator[Event]:
+    async def step(self, observation: str, system_note: str | None = None,
+                   digest: list[tuple[int, str]] | None = None,
+                   turn: int | None = None) -> AsyncIterator[Event]:
+        if digest is not None:
+            self.digest = digest
         if system_note:
             observation = f"[Operator note] {system_note}\n\n{observation}"
         if self.pending_call and self.protocol == "tools":
@@ -135,6 +175,7 @@ class ChatProvider(Provider):
             unit = [{"role": "user", "content": observation}]
         self.pending_call = None
         self.units.append(unit)
+        self.unit_turns.append(turn if turn is not None else len(self.unit_turns))
 
         for attempt in range(4):
             started = time.monotonic()
@@ -161,7 +202,11 @@ class ChatProvider(Provider):
                     if msg:
                         yield Notice(msg)
                         continue
-                yield Failed(str(e), fatal=e.fatal)
+                if self.units and self.units[-1] is unit:
+                    # Never answered, so it is not history: a retried turn must not send it twice.
+                    self.units.pop()
+                    self.unit_turns.pop()
+                yield Failed(str(e), fatal=e.fatal, kind=e.kind, short=e.short)
                 return
             except httpx2.ConnectError as e:
                 yield Failed(f"Could not connect to {self.cfg.server} at {self.cfg.base_url}: {e}", fatal=True)
@@ -174,6 +219,10 @@ class ChatProvider(Provider):
                 return
 
             assert reply is not None, "stream ended without a reply"
+            # Reasoning was streamed to the watcher; it is never re-sent. A model that writes
+            # <think>…</think> inside its text would otherwise carry its whole reasoning into every
+            # later request, and it is the largest, least useful thing in the conversation.
+            reply.text = strip_thinking(reply.text)
             reply.usage.seconds = reply.usage.seconds or (time.monotonic() - started)
             reply.usage.cost = self.cfg.cost(reply.usage.tokens_in, reply.usage.tokens_out)
             self.stats.add(reply.usage)

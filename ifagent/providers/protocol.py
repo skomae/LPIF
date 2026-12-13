@@ -242,6 +242,24 @@ def action_from_text(text: str) -> tuple[Action, str]:
 
 # --------------------------------------------------------------------------- <think> splitting
 
+_THINK_BLOCK = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.I | re.S)
+
+
+def strip_thinking(text: str) -> str:
+    """Remove <think>…</think> from reply text, and an unterminated trailing block.
+
+    Reasoning is streamed to the watcher as Thinking events but is never history: it is the largest
+    part of a reply and the least useful thing to pay context for twice.
+    """
+    if not text:
+        return text
+    out = _THINK_BLOCK.sub("", text)
+    open_tag = ThinkSplitter.OPEN.search(out)
+    if open_tag:
+        out = out[:open_tag.start()]
+    return out.strip()
+
+
 class ThinkSplitter:
     """Separates <think>...</think> (and <thinking>) from streamed text, chunk by chunk."""
 

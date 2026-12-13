@@ -39,6 +39,8 @@ def _add_game_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--endings", choices=["single", "all"], default="single",
                    help="stop at the first win (default), or keep restarting to find the others")
     p.add_argument("--budget", type=float, help="stop when model spend reaches this many US dollars")
+    p.add_argument("--server-retries", type=int, default=4,
+                   help="attempts per move when the server is out of resources (memory guard, 429, 503)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -122,6 +124,7 @@ def _build(a: argparse.Namespace):
                          # their runs must stay comparable, so they stop at the limit as before.
                          extend_moves=not getattr(a, "headless", False),
                          delay=a.delay, cooldown=a.cooldown, valid_actions=a.valid_actions,
+                         server_retries=a.server_retries,
                          stop_when_won=not hunt, collect_endings=hunt,
                          log_dir=None if a.no_log else a.log_dir)
     return Session(backend, provider, scfg, Path(a.story).stem)

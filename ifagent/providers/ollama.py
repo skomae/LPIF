@@ -7,6 +7,7 @@ from typing import Any, AsyncIterator
 
 from .base import Usage
 from .chat import ChatProvider, Reply, ServerError, new_call_id
+from .errors import classify_error, short_reason
 from .protocol import JSON_SCHEMA, openai_tools
 
 
@@ -38,18 +39,23 @@ class OllamaProvider(ChatProvider):
                 except json.JSONDecodeError:
                     msg = raw
                 low = msg.lower()
+                no_tools = "does not support tools" in low
                 raise ServerError(
                     f"Ollama error {resp.status_code}: {msg}", resp.status_code,
                     fatal=resp.status_code == 404 or "not found" in low,
-                    no_tools="does not support tools" in low,
+                    no_tools=no_tools,
                     no_think="does not support thinking" in low,
+                    kind=classify_error(resp.status_code, str(msg), no_tools=no_tools),
+                    short=short_reason(cfg.server, resp.status_code, str(msg)),
                 )
             async for line in resp.aiter_lines():
                 if not line.strip():
                     continue
                 chunk = json.loads(line)
                 if "error" in chunk:
-                    raise ServerError(f"Ollama error: {chunk['error']}")
+                    err = str(chunk["error"])
+                    raise ServerError(f"Ollama error: {err}", kind=classify_error(None, err),
+                                      short=short_reason(cfg.server, None, err))
                 msg = chunk.get("message") or {}
                 if msg.get("thinking"):
                     reply.thinking += msg["thinking"]

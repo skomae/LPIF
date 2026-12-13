@@ -17,9 +17,13 @@ class ScriptedProvider(Provider):
         self.delay = delay
         self.observations: list[str] = []
         self.system_notes: list[str] = []
+        self.digests: list[list[tuple[int, str]]] = []   # what the session offered as memory
 
-    async def step(self, observation: str, system_note: str | None = None) -> AsyncIterator[Event]:
+    async def step(self, observation: str, system_note: str | None = None,
+                   digest: list[tuple[int, str]] | None = None,
+                   turn: int | None = None) -> AsyncIterator[Event]:
         self.observations.append(observation)
+        self.digests.append(list(digest or []))
         if system_note:
             self.system_notes.append(system_note)
         if self.delay:

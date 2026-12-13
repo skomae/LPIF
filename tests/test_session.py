@@ -1,9 +1,12 @@
 import asyncio
+import json as _json
+from pathlib import Path
 
 import pytest
 
 from ifagent.backends import TurnResult, open_game
 from ifagent.config import resolve_model
+from ifagent.providers import Acted, Failed, Provider
 from ifagent.providers.scripted import ScriptedProvider
 from ifagent.session import AgentAction, Finished, Info, MoveLimit, Session, SessionConfig
 
@@ -214,7 +217,7 @@ async def test_the_model_can_add_and_drop_items_without_resending_the_page(testg
             self.replies = list(replies)
             self.observations = []
 
-        async def step(self, observation, system_note=None):
+        async def step(self, observation, system_note=None, digest=None, turn=None):
             from ifagent.providers import Acted, Failed, Thinking
             from ifagent.providers.protocol import action_from_json
             self.observations.append(observation)
@@ -385,6 +388,82 @@ def test_extend_moves_defaults_to_the_starting_budget(testgame, tmp_path):
     assert session.extend_moves(100) == 900
 
 
+# ----------------------------------------------------------------- servers that are out of room
+
+GUARD = ("omlx error 400: oMLX prefill memory guard rejected this prompt: Prefill would require "
+         "~85.36 GB peak (current 85.22 GB + KV+SDPA 145.54 MB) but the prefill limit is 84.38 GB "
+         "(dynamic ceiling 91.71 GB - safety margin 7.34 GB). Close other apps to free RAM (macOS "
+         "and other apps leave oMLX 91.71 GB of the 120.00 GB static cap), raise memory_guard_tier, "
+         "or reduce context length.")
+
+
+class _BusyServer(Provider):
+    """A server that refuses with a memory guard a few times, then plays the script normally."""
+
+    def __init__(self, cfg, refusals: int, commands: list[str]):
+        super().__init__(cfg)
+        self.refusals = refusals
+        self.commands = list(commands)
+        self.observations: list[str] = []
+
+    async def step(self, observation, system_note=None, digest=None, turn=None):
+        from ifagent.providers.protocol import action_from_json
+        from ifagent.providers.errors import short_reason
+
+        self.observations.append(observation)
+        if self.refusals:
+            self.refusals -= 1
+            yield Failed(GUARD, kind="server_resource", short=short_reason("omlx", 400, GUARD))
+            return
+        action, _ = action_from_json(_json.dumps({"thought": "ok", "action": "command",
+                                                  "command": self.commands.pop(0), "intent": "go"}))
+        yield Acted(action)
+
+
+def _busy(testgame, tmp_path, refusals, commands, **cfg):
+    backend = open_game(testgame, "jericho")
+    provider = _BusyServer(resolve_model("sonnet"), refusals, commands)
+    session = Session(backend, provider, SessionConfig(log_dir=str(tmp_path), **cfg), "testgame")
+    events = []
+    session.subscribe(events.append)
+    return session, provider, events
+
+
+async def test_a_memory_guard_is_waited_out_and_never_reaches_the_model(testgame, tmp_path, monkeypatch):
+    monkeypatch.setattr("ifagent.session.SERVER_BACKOFF", (0.0, 0.0, 0.0))
+    session, provider, events = _busy(testgame, tmp_path, refusals=2, commands=["look"], max_moves=1)
+    fin = await session.run()
+    assert fin.reason == "move limit (1)", "the run survives two rejections and plays the move"
+    assert len(set(provider.observations)) == 1, "the same observation goes back, not a garbled one"
+    assert not any("memory guard" in obs or "GB" in obs for obs in provider.observations), \
+        "the server's RAM report is not the model's business"
+    warned = [e.text for e in events if isinstance(e, Info) and "retrying in" in e.text]
+    assert len(warned) == 2 and "memory guard" in warned[0] and "omlx 400" in warned[0]
+    assert session._consecutive_failures == 0, "a busy server is not a strike against the model"
+    assert not any("memory guard" in t or "GB" in t for t in session._pending_text), \
+        "nothing about the server is queued for the next observation"
+
+
+async def test_a_server_that_never_recovers_stops_with_a_short_classified_reason(testgame, tmp_path, monkeypatch):
+    monkeypatch.setattr("ifagent.session.SERVER_BACKOFF", (0.0, 0.0, 0.0))
+    session, provider, events = _busy(testgame, tmp_path, refusals=9, commands=["look"], server_retries=3)
+    fin = await session.run()
+    assert fin.reason == "error: omlx 400 memory guard (server RAM pressure)", fin.reason
+    assert len(fin.reason) < 60 and "Prefill would require" not in fin.reason
+    assert fin.summary["finish"] == fin.reason
+    assert len(provider.observations) == 3, "server_retries is the cap, first attempt included"
+    assert session.agent_moves == 0 and session.state.moves == 0, "no turn of the game was spent"
+    assert len(set(provider.observations)) == 1
+    # The paragraph is kept where it is useful: the transcript, for whoever debugs the run.
+    transcript = (tmp_path / Path(fin.summary["log_dir"]).name / "transcript.jsonl").read_text()
+    assert "Prefill would require" in transcript
+    assert any(isinstance(e, Info) and "stopped after 3 attempt" in e.text for e in events)
+
+
+def test_server_retries_defaults_to_four():
+    assert SessionConfig().server_retries == 4
+
+
 async def test_ten_identical_turns_tell_the_agent_to_stop_doing_that(testgame, tmp_path):
     # The guard has to reach the model, not just the log: the observation it reads next is where the
     # instruction has to be. Ten turns of the same command and the same answer is the point where a
@@ -396,3 +475,22 @@ async def test_ten_identical_turns_tell_the_agent_to_stop_doing_that(testgame, t
     assert "wasted turn" in said
     warned = [e for e in events if isinstance(e, Info) and "same answer" in getattr(e, "text", "")]
     assert warned, "the log has to show the guard firing"
+
+
+# ----------------------------------------------------------------- what the model is re-told
+async def test_the_state_is_complete_on_every_turn_and_aged_out_turns_become_digest_lines(testgame, tmp_path):
+    session, provider, events = make(testgame, ["open mailbox", "take leaflet", "n", "take key"], tmp_path)
+    await session.run()
+    for obs in provider.observations:
+        assert "STATE:" in obs and "MAP (" in obs and "YOUR NOTES:" in obs, "STATE is never trimmed"
+    offered = provider.digests[-1]         # every earlier turn, and never the one being asked for
+    assert [turn for turn, _ in offered] == list(range(1, len(provider.observations))), offered
+    assert "T2 take leaflet" in offered[1][1] and "T3 n" in offered[2][1]
+
+
+async def test_the_digest_survives_a_save_and_a_restore(testgame, tmp_path):
+    session, provider, events = make(testgame, ["n", "SAVE shed", "e", "RESTORE shed"], tmp_path)
+    await session.run()
+    lines = [text for _, text in session.state.digest_lines()]
+    assert len(lines) >= 3, lines
+    assert any("RESTORE shed" in line for line in lines), lines
